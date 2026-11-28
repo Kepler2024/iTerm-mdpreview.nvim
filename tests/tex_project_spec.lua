@@ -63,6 +63,15 @@ describe("tex project", function()
       assert.is_not_nil(err:find("% !TEX root", 1, true))
     end)
 
+    it("rejects a chapter whose only documentclass is commented out", function()
+      local dir = make_dir("commented-class")
+      local file = dir .. "/chapter.tex"
+      write_file(file, "% \\documentclass{article}\n")
+      local root, err = project.find_root(file)
+      assert.is_nil(root)
+      assert.is_not_nil(err:find("% !TEX root", 1, true))
+    end)
+
     it("ignores a root magic comment past the first 20 lines", function()
       local dir = make_dir("late-magic")
       local lines = { "\\documentclass{article}" }
@@ -110,6 +119,26 @@ describe("tex project", function()
 
     it("selects xelatex when the preamble loads xeCJK", function()
       local root = fixture("xecjk", "\\documentclass{article}\n\\usepackage{xeCJK}\n")
+      assert.are.equal("xelatex", project.detect_engine(root, "auto"))
+    end)
+
+    it("ignores usepackage hidden in a comment", function()
+      local spaced =
+        fixture("comment-fontspec", "\\documentclass{article}\n% \\usepackage{fontspec}\n")
+      assert.are.equal("pdflatex", project.detect_engine(spaced, "auto"))
+      local tight = fixture("comment-xecjk", "\\documentclass{article}\n%\\usepackage{xeCJK}\n")
+      assert.are.equal("pdflatex", project.detect_engine(tight, "auto"))
+    end)
+
+    it("reads a package that sits before a trailing comment", function()
+      local root =
+        fixture("pkg-comment", "\\documentclass{article}\n\\usepackage{fontspec} % comment\n")
+      assert.are.equal("xelatex", project.detect_engine(root, "auto"))
+    end)
+
+    it("does not treat an escaped percent as a comment", function()
+      local root =
+        fixture("escaped-pct", "\\documentclass{article}\n50\\% \\usepackage{fontspec}\n")
       assert.are.equal("xelatex", project.detect_engine(root, "auto"))
     end)
 

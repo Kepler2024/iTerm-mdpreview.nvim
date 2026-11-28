@@ -47,9 +47,29 @@ local function read_lines(path)
   return lines
 end
 
+-- Drop an unescaped "%" and the rest of the line. A "%" preceded by an odd
+-- number of backslashes is kept (\%); an even run (\\%) is an escaped
+-- backslash plus a real comment. Magic comments are read from the raw line.
+local function strip_comment(line)
+  local i = 1
+  while i <= #line do
+    local pct = line:find("%", i, true)
+    if not pct then return line end
+    local slashes = 0
+    local j = pct - 1
+    while j > 0 and line:sub(j, j) == "\\" do
+      slashes = slashes + 1
+      j = j - 1
+    end
+    if slashes % 2 == 0 then return line:sub(1, pct - 1) end
+    i = pct + 1
+  end
+  return line
+end
+
 local function has_documentclass(lines)
   for _, line in ipairs(lines) do
-    if line:find("\\documentclass", 1, true) then return true end
+    if strip_comment(line):find("\\documentclass", 1, true) then return true end
   end
   return false
 end
@@ -97,12 +117,13 @@ end
 local function preamble_wants_xelatex(lines)
   local chunks = {}
   for _, line in ipairs(lines) do
-    local stop = line:find("\\begin%s*{document}")
+    local code = strip_comment(line)
+    local stop = code:find("\\begin%s*{document}")
     if stop then
-      chunks[#chunks + 1] = line:sub(1, stop - 1)
+      chunks[#chunks + 1] = code:sub(1, stop - 1)
       break
     end
-    chunks[#chunks + 1] = line
+    chunks[#chunks + 1] = code
   end
   local text = table.concat(chunks, "\n")
   return command_loads_xelatex(text, "usepackage") or command_loads_xelatex(text, "RequirePackage")
