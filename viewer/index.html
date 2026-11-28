@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>TeX Preview</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="static/viewer.css" />
+  </head>
+  <body>
+    <div id="hud" class="hud" aria-live="polite">
+      <div id="error-banner" class="error-banner" role="alert" hidden>
+        <div class="error-banner-title">
+          Compile failed — <code>:copen</code> in Neovim
+        </div>
+        <pre id="error-message" class="error-banner-message" hidden></pre>
+      </div>
+      <div class="hud-row">
+        <div id="status-pill" class="status-pill" role="status" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Compiling…</span>
+        </div>
+      </div>
+    </div>
+
+    <main id="viewer" class="viewer">
+      <div id="pages" class="pages"></div>
+    </main>
+
+    <div id="stopped-overlay" class="stopped-overlay" role="dialog" aria-modal="true" hidden>
+      <div class="stopped-card">
+        <div class="stopped-title">Preview stopped</div>
+        <div class="stopped-hint">Run <code>:ItermPreview</code> in Neovim to preview again.</div>
+      </div>
+    </div>
+
+    <script type="module" src="static/viewer.js"></script>
+  </body>
+</html>
