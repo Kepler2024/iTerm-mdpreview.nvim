@@ -1,0 +1,267 @@
+local project = require("iterm-preview.tex.project")
+
+local M = {}
+
+local ENGINE_FLAG = {
+  pdflatex = "-pdf",
+  xelatex = "-xelatex",
+  lualatex = "-lualatex",
+}
+
+local FATAL = "==> Fatal error occurred"
+local MAX_MIRROR_DEPTH = 4
+
+local function read_all(path)
+  local fd = io.open(path, "r")
+  if not fd then return nil end
+  local text = fd:read("*a")
+  fd:close()
+  return text
+end
+
+local function is_warning(msg)
+  if msg:find("LaTeX Warning", 1, true) then return true end
+  if msg:find("Package", 1, true) and msg:find("Warning", 1, true) then return true end
+  if msg:find("Class", 1, true) and msg:find("Warning", 1, true) then return true end
+  return false
+end
+
+local function resolve_log_file(file, root_dir)
+  local path = file
+  if path:sub(1, 1) ~= "/" then path = root_dir .. "/" .. path end
+  path = project.normalize(path)
+  if vim.fn.filereadable(path) == 1 then return path end
+  return nil
+end
+
+function M.build_cmd(proj, tex_opts, first)
+  tex_opts = tex_opts or {}
+  local cmd = { "latexmk" }
+  local flag = ENGINE_FLAG[proj.engine]
+  if flag then cmd[#cmd + 1] = flag end
+  cmd[#cmd + 1] = "-interaction=nonstopmode"
+  cmd[#cmd + 1] = "-file-line-error"
+  cmd[#cmd + 1] = "-synctex=1"
+  cmd[#cmd + 1] = "-outdir=" .. proj.out_dir
+  if first then cmd[#cmd + 1] = "-g" end
+  for _, arg in ipairs(tex_opts.latexmk_args or {}) do
+    cmd[#cmd + 1] = arg
+  end
+  cmd[#cmd + 1] = vim.fn.fnamemodify(proj.root, ":t")
+  return cmd
+end
+
+function M.prepare_dirs(proj)
+  local out_dir = project.normalize(proj.out_dir)
+  local root = project.normalize(proj.dir)
+  vim.fn.mkdir(out_dir, "p")
+  vim.fn.mkdir(project.normalize(proj.view_dir), "p")
+
+  local function skipped(name) return name:sub(1, 1) == "." or name == "node_modules" end
+
+  local function inside_out(path)
+    return path == out_dir or path:sub(1, #out_dir + 1) == out_dir .. "/"
+  end
+
+  local function has_tex(dir)
+    local handle = vim.uv.fs_scandir(dir)
+    if not handle then return false end
+    while true do
+      local name, typ = vim.uv.fs_scandir_next(handle)
+      if not name then return false end
+      if typ == "file" and name:sub(-4) == ".tex" then return true end
+    end
+  end
+
+  local function walk(abs, rel, depth)
+    local handle = vim.uv.fs_scandir(abs)
+    if not handle then return end
+    while true do
+      local name, typ = vim.uv.fs_scandir_next(handle)
+      if not name then break end
+      if typ == "directory" and not skipped(name) then
+        local child = project.normalize(abs .. "/" .. name)
+        if not inside_out(child) then
+          local child_rel = rel == "" and name or (rel .. "/" .. name)
+          local child_depth = depth + 1
+          if child_depth <= MAX_MIRROR_DEPTH and has_tex(child) then
+            vim.fn.mkdir(out_dir .. "/" .. child_rel, "p")
+          end
+          if child_depth < MAX_MIRROR_DEPTH then walk(child, child_rel, child_depth) end
+        end
+      end
+    end
+  end
+
+  walk(root, "", 0)
+end
+
+function M.parse_log(text, root_dir, root_file)
+  local dir = project.normalize(root_dir)
+  -- Bang-only errors name no file. The caller supplies the root file; do not search for one.
+  local root = project.normalize(root_file)
+  local items = {}
+  local seen = {}
+  local bangs = {}
+
+  local function add(filename, lnum, msg)
+    local key = filename .. "\0" .. lnum .. "\0" .. msg
+    if seen[key] then return end
+    seen[key] = true
+    items[#items + 1] = { filename = filename, lnum = lnum, text = msg, type = "E" }
+  end
+
+  for line in (text or ""):gmatch("[^\n]+") do
+    if line:sub(-1) == "\r" then line = line:sub(1, -2) end
+    local file, lnum, msg = line:match("^(.-):(%d+): (.+)$")
+    if file then
+      if not msg:find(FATAL, 1, true) and not is_warning(msg) then
+        local resolved = resolve_log_file(file, dir)
+        if resolved then add(resolved, tonumber(lnum), msg) end
+      end
+    else
+      local bang = line:match("^! (.+)$")
+      if bang then bangs[#bangs + 1] = bang end
+    end
+  end
+
+  if #items == 0 and #bangs > 0 then
+    for _, msg in ipairs(bangs) do
+      add(root, 1, msg)
+    end
+  end
+  return items
+end
+
+function M.snapshot(proj)
+  if vim.fn.filereadable(proj.pdf) ~= 1 then return false, "missing " .. proj.pdf end
+  if vim.fn.filereadable(proj.synctex) ~= 1 then return false, "missing " .. proj.synctex end
+  local ok_pdf, err_pdf = vim.uv.fs_copyfile(proj.pdf, proj.view_pdf)
+  if not ok_pdf then return false, err_pdf or ("failed to copy " .. proj.pdf) end
+  local ok_syn, err_syn = vim.uv.fs_copyfile(proj.synctex, proj.view_synctex)
+  if not ok_syn then
+    vim.fn.delete(proj.view_pdf)
+    return false, err_syn or ("failed to copy " .. proj.synctex)
+  end
+  return true
+end
+
+local Compiler = {}
+Compiler.__index = Compiler
+
+local function log_path(proj) return proj.out_dir .. "/" .. proj.jobname .. ".log" end
+
+function Compiler:_result(code)
+  local proj = self.proj
+  if code == 0 then
+    local ok, err = M.snapshot(proj)
+    if ok then return { ok = true, errors = {}, code = 0 } end
+    return {
+      ok = false,
+      code = 0,
+      errors = {
+        {
+          filename = proj.root,
+          lnum = 1,
+          text = err or "snapshot failed",
+          type = "E",
+        },
+      },
+    }
+  end
+
+  local path = log_path(proj)
+  local errors = M.parse_log(read_all(path) or "", proj.dir, proj.root)
+  if #errors == 0 then
+    errors = {
+      {
+        filename = proj.root,
+        lnum = 1,
+        text = "latexmk exited " .. tostring(code) .. "; see " .. path,
+        type = "E",
+      },
+    }
+  end
+  return { ok = false, errors = errors, code = code }
+end
+
+function Compiler:_start(on_done)
+  self._busy = true
+  M.prepare_dirs(self.proj)
+  local first = self._first
+  self._first = false
+  local cmd = M.build_cmd(self.proj, self.tex_opts, first)
+  local opts = { cwd = self.proj.dir, text = true }
+  local gen = self._gen
+  local exited = false
+  local handle
+  handle = self._runner(cmd, opts, function(out)
+    exited = true
+    if self._handle == handle then self._handle = nil end
+    if gen ~= self._gen then return end
+    local function finish()
+      if gen ~= self._gen then return end
+      self:_finish(out, on_done)
+    end
+    if vim.in_fast_event() then
+      vim.schedule(finish)
+    else
+      finish()
+    end
+  end)
+  if not exited then self._handle = handle end
+end
+
+function Compiler:_finish(out, on_done)
+  local code = 1
+  if out and out.code ~= nil then code = out.code end
+  local result = self:_result(code)
+  local queued = self._queue
+  self._queue = {}
+  if #queued > 0 then
+    self:_start(function(rerun)
+      for _, cb in ipairs(queued) do
+        cb(rerun)
+      end
+    end)
+  else
+    self._busy = false
+  end
+  vim.schedule(function() on_done(result) end)
+end
+
+function Compiler:run(on_done)
+  if self._busy then
+    self._queue[#self._queue + 1] = on_done
+    return
+  end
+  self:_start(on_done)
+end
+
+function Compiler:busy() return self._busy end
+
+function Compiler:cancel()
+  self._gen = self._gen + 1
+  self._queue = {}
+  local handle = self._handle
+  self._handle = nil
+  self._busy = false
+  if handle then pcall(handle.kill, handle, 15) end
+end
+
+function M.new(proj, tex_opts, runner)
+  local self = setmetatable({
+    proj = proj,
+    tex_opts = tex_opts or {},
+    _first = true,
+    _busy = false,
+    _gen = 0,
+    _handle = nil,
+    _queue = {},
+  }, Compiler)
+  self._runner = runner
+    or function(cmd, _, on_exit) return vim.system(cmd, { cwd = proj.dir, text = true }, on_exit) end
+  return self
+end
+
+return M

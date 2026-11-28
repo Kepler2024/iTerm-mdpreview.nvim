@@ -1,0 +1,22 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2025) (preloaded format=pdflatex 2025.3.8)  28 NOV 2026 23:39
+entering extended mode
+ restricted \write18 enabled.
+ file:line:error style messages enabled.
+**main.tex
+(./main.tex
+LaTeX2e <2024-11-01> patch level 2
+L3 programming layer <2025-01-18>
+(/usr/local/texlive/2025/texmf-dist/tex/latex/base/article.cls
+Document Class: article 2024/06/29 v1.4n Standard LaTeX document class
+(/usr/local/texlive/2025/texmf-dist/tex/latex/base/size10.clo))
+(./chapters/a.tex
+./main.tex:5: I can't write on file `chapters/a.aux'.
+./main.tex:5: Emergency stop.
+./main.tex:5:  ==> Fatal error occurred, no output PDF file produced!
+./main.tex:5: I can't write on file `chapters/a.aux'.
+./main.tex:12: LaTeX Warning: Reference `fig:x' on page 1 undefined on input line 12.
+./chapters/missing.tex:2: Undefined control sequence.
+! Emergency stop.
+l.5 \include{chapters/a}
+No pages of output.
+Transcript written on main.log.
