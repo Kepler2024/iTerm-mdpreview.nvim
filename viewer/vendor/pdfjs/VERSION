@@ -1,1 +1,2 @@
 pdfjs-dist 6.4.299 legacy build
+Includes: legacy/build/pdf.min.mjs, legacy/build/pdf.worker.min.mjs, wasm/{jbig2,openjpeg,qcms_bg}.wasm (+ licenses), standard_fonts/, cmaps/
