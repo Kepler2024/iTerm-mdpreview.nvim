@@ -139,5 +139,35 @@ describe("tex synctex", function()
         col = 0,
       }, got)
     end)
+
+    it("calls cb(nil) once, and not synchronously, when the runner throws", function()
+      local calls = 0
+      local got
+      synctex.forward("/tmp/a.pdf", "/tmp/a.tex", 1, 1, function(result)
+        calls = calls + 1
+        got = result
+      end, function() error("ENOENT: synctex") end)
+      assert.are.equal(0, calls)
+      assert.is_true(vim.wait(1000, function() return calls > 0 end))
+      vim.wait(50)
+      assert.are.equal(1, calls)
+      assert.is_nil(got)
+    end)
+
+    it("calls cb once when the runner calls on_exit and then throws", function()
+      local calls = 0
+      local got
+      synctex.forward("/tmp/a.pdf", "/tmp/a.tex", 1, 1, function(result)
+        calls = calls + 1
+        got = result
+      end, function(_, _, on_exit)
+        on_exit({ code = 0, signal = 0, stdout = VIEW_STDOUT, stderr = "" })
+        error("after on_exit")
+      end)
+      assert.is_true(vim.wait(1000, function() return calls > 0 end))
+      vim.wait(50)
+      assert.are.equal(1, calls)
+      assert.are.same({ page = 2, x = 179.153778, y = 168.540710 }, got)
+    end)
   end)
 end)

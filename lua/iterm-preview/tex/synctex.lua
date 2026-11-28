@@ -17,6 +17,24 @@ local function deliver(parse, cb, result)
   end)
 end
 
+-- vim.system throws ENOENT before on_exit when synctex is not on PATH.
+-- Settle at most once so a runner that calls on_exit and then throws
+-- cannot schedule cb a second time.
+local function invoke(run, cmd, parse, cb)
+  local settled = false
+  local function settle(result)
+    if settled then return end
+    settled = true
+    if result == nil then
+      vim.schedule(function() cb(nil) end)
+      return
+    end
+    deliver(parse, cb, result)
+  end
+  local ok = pcall(run, cmd, { text = true }, settle)
+  if not ok then settle(nil) end
+end
+
 function M.parse_view(stdout)
   if type(stdout) ~= "string" then return nil end
   local page, x, y
@@ -67,14 +85,12 @@ end
 
 function M.forward(pdf, file, line, col, cb, runner)
   local cmd = { "synctex", "view", "-i", line .. ":" .. col .. ":" .. file, "-o", pdf }
-  local run = runner or default_runner
-  run(cmd, { text = true }, function(result) deliver(M.parse_view, cb, result) end)
+  invoke(runner or default_runner, cmd, M.parse_view, cb)
 end
 
 function M.inverse(pdf, page, x, y, cb, runner)
   local cmd = { "synctex", "edit", "-o", page .. ":" .. x .. ":" .. y .. ":" .. pdf }
-  local run = runner or default_runner
-  run(cmd, { text = true }, function(result) deliver(M.parse_edit, cb, result) end)
+  invoke(runner or default_runner, cmd, M.parse_edit, cb)
 end
 
 return M
