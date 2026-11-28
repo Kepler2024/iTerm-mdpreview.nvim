@@ -205,85 +205,95 @@ function evictLRU(session) {
 }
 
 async function renderSlotToCanvas(session, slot, gen) {
-  let pdfPage;
-  try {
-    pdfPage = await ensureSlotMetrics(session, slot, session === currentSession);
-  } catch (err) {
-    if (!session.destroyed) {
-      slot.failedGen = gen;
-      console.error(`Failed to load page ${slot.pageNum}:`, err);
-    }
-    return false;
-  }
-
-  if (!pdfPage || session.destroyed || gen !== session.renderGen) {
-    return false;
-  }
-
-  const cssViewport = pdfPage.getViewport({ scale: slot.scale });
-  let effectiveDpr = Math.min(window.devicePixelRatio || 1, 3);
-  const rawPixels = cssViewport.width * effectiveDpr * cssViewport.height * effectiveDpr;
-  if (rawPixels > MAX_CANVAS_PIXELS) {
-    effectiveDpr = Math.sqrt(MAX_CANVAS_PIXELS / (cssViewport.width * cssViewport.height));
-  }
-
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.floor(cssViewport.width * effectiveDpr));
-  canvas.height = Math.max(1, Math.floor(cssViewport.height * effectiveDpr));
-  const transform = effectiveDpr !== 1 ? [effectiveDpr, 0, 0, effectiveDpr, 0, 0] : null;
-
-  if (slot.renderTask) {
-    try {
-      slot.renderTask.cancel();
-    } catch {
-      // Ignore cancellation errors on stale task.
-    }
-  }
-
-  const task = pdfPage.render({ canvas, viewport: cssViewport, transform });
-  slot.renderTask = task;
   slot.renderingGen = gen;
+  let task = null;
 
   try {
-    await task.promise;
-  } catch (err) {
-    canvas.width = 0;
-    canvas.height = 0;
-    if (err?.name !== "RenderingCancelledException" && !session.destroyed) {
-      slot.failedGen = gen;
-      console.error(`Failed to render page ${slot.pageNum}:`, err);
+    let pdfPage;
+    try {
+      pdfPage = await ensureSlotMetrics(session, slot, session === currentSession);
+    } catch (err) {
+      if (!session.destroyed) {
+        slot.failedGen = gen;
+        console.error(`Failed to load page ${slot.pageNum}:`, err);
+      }
+      return false;
     }
-    return false;
+
+    if (!pdfPage || session.destroyed || gen !== session.renderGen) {
+      return false;
+    }
+
+    if (session === currentSession && !session.visiblePages.has(slot.pageNum)) {
+      return false;
+    }
+
+    const cssViewport = pdfPage.getViewport({ scale: slot.scale });
+    let effectiveDpr = Math.min(window.devicePixelRatio || 1, 3);
+    const rawPixels = cssViewport.width * effectiveDpr * cssViewport.height * effectiveDpr;
+    if (rawPixels > MAX_CANVAS_PIXELS) {
+      effectiveDpr = Math.sqrt(MAX_CANVAS_PIXELS / (cssViewport.width * cssViewport.height));
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.floor(cssViewport.width * effectiveDpr));
+    canvas.height = Math.max(1, Math.floor(cssViewport.height * effectiveDpr));
+    const transform = effectiveDpr !== 1 ? [effectiveDpr, 0, 0, effectiveDpr, 0, 0] : null;
+
+    if (slot.renderTask) {
+      try {
+        slot.renderTask.cancel();
+      } catch {
+        // Ignore cancellation errors on stale task.
+      }
+    }
+
+    task = pdfPage.render({ canvas, viewport: cssViewport, transform });
+    slot.renderTask = task;
+
+    try {
+      await task.promise;
+    } catch (err) {
+      canvas.width = 0;
+      canvas.height = 0;
+      if (err?.name !== "RenderingCancelledException" && !session.destroyed) {
+        slot.failedGen = gen;
+        console.error(`Failed to render page ${slot.pageNum}:`, err);
+      }
+      return false;
+    }
+
+    if (session.destroyed || gen !== session.renderGen) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return false;
+    }
+
+    if (slot.canvas) {
+      const oldCanvas = slot.canvas;
+      oldCanvas.replaceWith(canvas);
+      oldCanvas.width = 0;
+      oldCanvas.height = 0;
+    } else {
+      slot.el.prepend(canvas);
+    }
+
+    slot.canvas = canvas;
+    slot.renderedGen = gen;
+    slot.failedGen = -1;
+    touchLRU(session, slot);
+    if (session === currentSession) {
+      evictLRU(session);
+    }
+    return true;
   } finally {
-    if (slot.renderTask === task) {
+    if (task && slot.renderTask === task) {
       slot.renderTask = null;
+    }
+    if (slot.renderingGen === gen) {
       slot.renderingGen = -1;
     }
   }
-
-  if (session.destroyed || gen !== session.renderGen) {
-    canvas.width = 0;
-    canvas.height = 0;
-    return false;
-  }
-
-  if (slot.canvas) {
-    const oldCanvas = slot.canvas;
-    oldCanvas.replaceWith(canvas);
-    oldCanvas.width = 0;
-    oldCanvas.height = 0;
-  } else {
-    slot.el.prepend(canvas);
-  }
-
-  slot.canvas = canvas;
-  slot.renderedGen = gen;
-  slot.failedGen = -1;
-  touchLRU(session, slot);
-  if (session === currentSession) {
-    evictLRU(session);
-  }
-  return true;
 }
 
 function findPageIndexAtDocY(session, docY) {
@@ -397,7 +407,7 @@ function pumpRenderQueue(session) {
       if (!slot) continue;
       if (slot.renderedGen === session.renderGen) continue;
       if (slot.failedGen === session.renderGen) continue;
-      if (slot.renderTask && slot.renderingGen === session.renderGen) continue;
+      if (slot.renderingGen === session.renderGen) continue;
       const dist = Math.abs(pageNum - centerPage);
       if (dist < bestDist) {
         bestDist = dist;
@@ -408,6 +418,7 @@ function pumpRenderQueue(session) {
     if (!bestSlot) break;
 
     const gen = session.renderGen;
+    bestSlot.renderingGen = gen;
     session.activeRenders++;
     renderSlotToCanvas(session, bestSlot, gen).finally(() => {
       session.activeRenders--;
@@ -517,9 +528,9 @@ async function performSync(session, payload) {
     return;
   }
 
-  const h = pdfPage.view[3] - pdfPage.view[1];
+  const view = pdfPage.view;
   const viewport = pdfPage.getViewport({ scale: slot.scale });
-  const [vx, vy] = viewport.convertToViewportPoint(x, h - y);
+  const [vx, vy] = viewport.convertToViewportPoint(x + view[0], view[3] - y);
 
   const pageTop = getPageDocTop(slot.el);
   const targetY = Math.max(0, pageTop + vy - window.innerHeight / 2);
@@ -580,7 +591,13 @@ async function loadPdf(version) {
     const buffer = await response.arrayBuffer();
     if (mySeq !== loadSeq || stopped) return;
 
-    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+    const loadingTask = pdfjsLib.getDocument({
+      data: new Uint8Array(buffer),
+      wasmUrl: new URL("static/vendor/pdfjs/wasm/", document.baseURI).href,
+      standardFontDataUrl: new URL("static/vendor/pdfjs/standard_fonts/", document.baseURI).href,
+      cMapUrl: new URL("static/vendor/pdfjs/cmaps/", document.baseURI).href,
+      cMapPacked: true,
+    });
     loadState.loadingTask = loadingTask;
 
     const doc = await loadingTask.promise;
@@ -756,13 +773,13 @@ async function handleDoubleClick(event) {
 
   if (session.destroyed || session !== currentSession) return;
 
+  const view = pdfPage.view;
   const viewport = pdfPage.getViewport({ scale: slot.scale });
   const cx = (event.clientX - rect.left) * (viewport.width / rect.width);
   const cy = (event.clientY - rect.top) * (viewport.height / rect.height);
   const [px, py] = viewport.convertToPdfPoint(cx, cy);
-  const h = pdfPage.view[3] - pdfPage.view[1];
-  const x = px;
-  const y = h - py;
+  const x = px - view[0];
+  const y = view[3] - py;
 
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
 
