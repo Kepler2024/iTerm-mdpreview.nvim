@@ -3,6 +3,11 @@ local M = {}
 local iterm = require("iterm-preview.iterm")
 local state = require("iterm-preview.state")
 
+local function plugin_root()
+  local source = debug.getinfo(1, "S").source:sub(2)
+  return vim.fn.fnamemodify(source, ":h:h:h")
+end
+
 local h = vim.health
 local start = h.start or h.report_start
 local ok = h.ok or h.report_ok
@@ -39,17 +44,83 @@ local function profile_initial_url(profile_name)
   return "not_found", nil
 end
 
+local function check_tex()
+  start("TeX")
+  if vim.fn.executable("latexmk") == 1 then
+    ok("latexmk found")
+  else
+    warn("latexmk not found; TeX preview needs MacTeX (markdown preview still works)")
+  end
+  if vim.fn.executable("synctex") == 1 then
+    ok("synctex found")
+  else
+    warn("synctex not found; forward and inverse search will not work")
+  end
+
+  local found = {}
+  for _, name in ipairs({ "pdflatex", "xelatex", "lualatex" }) do
+    if vim.fn.executable(name) == 1 then found[#found + 1] = name end
+  end
+  if #found == 0 then
+    warn("no TeX engine on PATH (pdflatex, xelatex, lualatex)")
+  else
+    info("engines on PATH: " .. table.concat(found, ", "))
+  end
+
+  local root = plugin_root() .. "/viewer"
+  local missing = {}
+  local files = {
+    "index.html",
+    "viewer.js",
+    "viewer.css",
+    "vendor/pdfjs/pdf.min.mjs",
+    "vendor/pdfjs/pdf.worker.min.mjs",
+  }
+  for _, rel in ipairs(files) do
+    if vim.fn.filereadable(root .. "/" .. rel) ~= 1 then missing[#missing + 1] = rel end
+  end
+  for _, rel in ipairs({
+    "vendor/pdfjs/wasm",
+    "vendor/pdfjs/standard_fonts",
+    "vendor/pdfjs/cmaps",
+  }) do
+    if vim.fn.isdirectory(root .. "/" .. rel) ~= 1 then missing[#missing + 1] = rel .. "/" end
+  end
+  if #missing == 0 then
+    ok("viewer assets present")
+  else
+    warn("viewer assets missing: " .. table.concat(missing, ", "))
+  end
+
+  local ok_req, texmod = pcall(require, "iterm-preview.tex")
+  if not ok_req then
+    warn("TeX backend failed to load: " .. tostring(texmod))
+    return
+  end
+  local session_info = texmod.info()
+  if not session_info then
+    info("no active TeX session")
+    return
+  end
+  info("root: " .. tostring(session_info.root))
+  info("engine: " .. tostring(session_info.engine))
+  info("out_dir: " .. tostring(session_info.out_dir))
+  info("server: " .. tostring(session_info.url))
+end
+
 function M.check()
   start("iterm-preview")
 
   if vim.fn.has("mac") ~= 1 then
     err("not running on macOS; this plugin is macOS-only")
+    check_tex()
     return
   end
   ok("running on macOS")
 
   if vim.fn.executable("osascript") ~= 1 then
     err("osascript not found in PATH")
+    check_tex()
     return
   end
   ok("osascript available")
@@ -173,6 +244,8 @@ function M.check()
       )
     )
   end
+
+  check_tex()
 end
 
 return M

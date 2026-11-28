@@ -81,6 +81,30 @@ function M.close_split(session_id, opts)
   })
 end
 
+-- ITERM_SESSION_ID looks like "w0t1p2:<uuid>". The uuid is what iTerm's
+-- AppleScript session id / unique ID matches; the wXtYpZ prefix is not stable.
+function M.current_session_uuid()
+  local id = vim.env.ITERM_SESSION_ID
+  if type(id) ~= "string" or id == "" then return nil end
+  local uuid = id:match("^[^:]*:(.+)$")
+  if type(uuid) ~= "string" or uuid == "" then return nil end
+  return uuid
+end
+
+function M.focus_session(uuid, opts)
+  -- Outside iTerm this variable is unset. Skipping avoids activating iTerm
+  -- and stealing focus from the terminal the user is actually in.
+  if type(vim.env.ITERM_SESSION_ID) ~= "string" or vim.env.ITERM_SESSION_ID == "" then return end
+  if type(uuid) ~= "string" or uuid == "" then return end
+  opts = opts or {}
+  run({
+    "osascript",
+    script_path("focus_session.applescript"),
+    uuid,
+    opts.iterm_app or "iTerm",
+  })
+end
+
 function M.check_iterm_version(app)
   app = app or "iTerm"
   local cmd = { "osascript", "-e", string.format('tell application "%s" to version', app) }
