@@ -133,15 +133,36 @@ function M.parse_log(text, root_dir, root_file)
   return items
 end
 
+-- Stage both files beside the snapshot, then rename them into place. A failed
+-- copy removes only the temps, so the last good pair is left untouched.
 function M.snapshot(proj)
   if vim.fn.filereadable(proj.pdf) ~= 1 then return false, "missing " .. proj.pdf end
   if vim.fn.filereadable(proj.synctex) ~= 1 then return false, "missing " .. proj.synctex end
-  local ok_pdf, err_pdf = vim.uv.fs_copyfile(proj.pdf, proj.view_pdf)
-  if not ok_pdf then return false, err_pdf or ("failed to copy " .. proj.pdf) end
-  local ok_syn, err_syn = vim.uv.fs_copyfile(proj.synctex, proj.view_synctex)
+  local pdf_tmp = proj.view_pdf .. ".tmp"
+  local syn_tmp = proj.view_synctex .. ".tmp"
+  local function cleanup()
+    vim.fn.delete(pdf_tmp)
+    vim.fn.delete(syn_tmp)
+  end
+  local ok_pdf, err_pdf = vim.uv.fs_copyfile(proj.pdf, pdf_tmp)
+  if not ok_pdf then
+    cleanup()
+    return false, err_pdf or ("failed to copy " .. proj.pdf)
+  end
+  local ok_syn, err_syn = vim.uv.fs_copyfile(proj.synctex, syn_tmp)
   if not ok_syn then
-    vim.fn.delete(proj.view_pdf)
+    cleanup()
     return false, err_syn or ("failed to copy " .. proj.synctex)
+  end
+  local ok_pdf_rename, err_pdf_rename = vim.uv.fs_rename(pdf_tmp, proj.view_pdf)
+  if not ok_pdf_rename then
+    cleanup()
+    return false, err_pdf_rename or ("failed to replace " .. proj.view_pdf)
+  end
+  local ok_syn_rename, err_syn_rename = vim.uv.fs_rename(syn_tmp, proj.view_synctex)
+  if not ok_syn_rename then
+    cleanup()
+    return false, err_syn_rename or ("failed to replace " .. proj.view_synctex)
   end
   return true
 end
@@ -185,17 +206,46 @@ function Compiler:_result(code)
   return { ok = false, errors = errors, code = code }
 end
 
+function Compiler:_fail_start(on_done, gen, err)
+  self._handle = nil
+  self._busy = false
+  local queued = self._queue
+  self._queue = {}
+  local result = {
+    ok = false,
+    code = -1,
+    errors = {
+      {
+        filename = self.proj.root,
+        lnum = 1,
+        text = "cannot start latexmk: " .. tostring(err),
+        type = "E",
+      },
+    },
+  }
+  vim.schedule(function()
+    if gen ~= self._gen then return end
+    on_done(result)
+    for _, cb in ipairs(queued) do
+      cb(result)
+    end
+  end)
+end
+
 function Compiler:_start(on_done)
   self._busy = true
-  M.prepare_dirs(self.proj)
+  local gen = self._gen
+  local ok_prep, prep_err = pcall(M.prepare_dirs, self.proj)
+  if not ok_prep then return self:_fail_start(on_done, gen, prep_err) end
+  if gen ~= self._gen then return end
+
   local first = self._first
   self._first = false
   local cmd = M.build_cmd(self.proj, self.tex_opts, first)
   local opts = { cwd = self.proj.dir, text = true }
-  local gen = self._gen
   local exited = false
   local handle
-  handle = self._runner(cmd, opts, function(out)
+  local function on_exit(out)
     exited = true
     if self._handle == handle then self._handle = nil end
     if gen ~= self._gen then return end
@@ -208,11 +258,17 @@ function Compiler:_start(on_done)
     else
       finish()
     end
-  end)
+  end
+  local ok_run, run_err = pcall(function() handle = self._runner(cmd, opts, on_exit) end)
+  if not ok_run then
+    self._first = first
+    return self:_fail_start(on_done, gen, run_err)
+  end
   if not exited then self._handle = handle end
 end
 
 function Compiler:_finish(out, on_done)
+  local gen = self._gen
   local code = 1
   if out and out.code ~= nil then code = out.code end
   local result = self:_result(code)
@@ -220,6 +276,7 @@ function Compiler:_finish(out, on_done)
   self._queue = {}
   if #queued > 0 then
     self:_start(function(rerun)
+      if gen ~= self._gen then return end
       for _, cb in ipairs(queued) do
         cb(rerun)
       end
@@ -227,7 +284,10 @@ function Compiler:_finish(out, on_done)
   else
     self._busy = false
   end
-  vim.schedule(function() on_done(result) end)
+  vim.schedule(function()
+    if gen ~= self._gen then return end
+    on_done(result)
+  end)
 end
 
 function Compiler:run(on_done)

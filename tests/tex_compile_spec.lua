@@ -297,6 +297,76 @@ describe("tex compile", function()
       assert.is_false(done)
     end)
 
+    it("does not deliver on_done when cancel runs before the scheduled callback", function()
+      local proj = resolved_proj("cancel-sched")
+      local on_exit
+      local function runner(_, _, cb)
+        on_exit = cb
+        return { kill = function() end }
+      end
+      local compiler = compile.new(proj, {}, runner)
+      local done = false
+      compiler:run(function() done = true end)
+      on_exit(exit_result(1))
+      assert.is_false(done)
+      compiler:cancel()
+      flush_schedule()
+      assert.is_false(done)
+    end)
+
+    it("cancel drops a pending rerun", function()
+      local proj = resolved_proj("cancel-queue")
+      local calls = 0
+      local on_exit
+      local function runner(_, _, cb)
+        calls = calls + 1
+        on_exit = cb
+        return { kill = function() end }
+      end
+      local compiler = compile.new(proj, {}, runner)
+      local dones = 0
+      compiler:run(function() dones = dones + 1 end)
+      compiler:run(function() dones = dones + 1 end)
+      compiler:cancel()
+      assert.are.equal(1, calls)
+      assert.is_false(compiler:busy())
+      on_exit(exit_result(0))
+      flush_schedule()
+      assert.are.equal(1, calls)
+      assert.are.equal(0, dones)
+    end)
+
+    it("recovers when the runner throws before the job starts", function()
+      local proj = resolved_proj("throw")
+      local calls = 0
+      local function runner()
+        calls = calls + 1
+        if calls == 1 then error("boom", 0) end
+        return { kill = function() end }
+      end
+      local compiler = compile.new(proj, {}, runner)
+      local results = {}
+      compiler:run(function(got) results[#results + 1] = got end)
+      assert.is_false(compiler:busy())
+      assert.are.equal(0, #results)
+      assert.is_true(vim.wait(2000, function() return #results == 1 end))
+      flush_schedule()
+      assert.are.equal(1, #results)
+      assert.is_false(results[1].ok)
+      assert.are.equal(-1, results[1].code)
+      assert.are.same({
+        {
+          filename = proj.root,
+          lnum = 1,
+          text = "cannot start latexmk: boom",
+          type = "E",
+        },
+      }, results[1].errors)
+      compiler:run(function() end)
+      assert.are.equal(2, calls)
+      assert.is_true(compiler:busy())
+    end)
+
     it("passes -g on the first run only", function()
       local proj = resolved_proj("first")
       local calls = {}
@@ -336,7 +406,33 @@ describe("tex compile", function()
       assert.are.same({}, result.errors)
       assert.are.equal("pdf-bytes", read_file(proj.view_pdf))
       assert.are.equal("synctex-bytes", read_file(proj.view_synctex))
+      assert.are.equal(0, vim.fn.filereadable(proj.view_pdf .. ".tmp"))
+      assert.are.equal(0, vim.fn.filereadable(proj.view_synctex .. ".tmp"))
       assert.is_false(compiler:busy())
+    end)
+
+    it("keeps the previous snapshot when the new synctex is missing", function()
+      local proj = resolved_proj("keep-snap")
+      write_file(proj.view_pdf, "old-pdf")
+      write_file(proj.view_synctex, "old-syn")
+      local on_exit
+      local function runner(_, _, cb)
+        on_exit = cb
+        return { kill = function() end }
+      end
+      local compiler = compile.new(proj, {}, runner)
+      local result
+      compiler:run(function(got) result = got end)
+      write_file(proj.pdf, "new-pdf")
+      on_exit(exit_result(0))
+      assert.is_nil(result)
+      assert.is_true(vim.wait(2000, function() return result ~= nil end))
+      assert.is_false(result.ok)
+      assert.are.equal(0, result.code)
+      assert.are.equal("old-pdf", read_file(proj.view_pdf))
+      assert.are.equal("old-syn", read_file(proj.view_synctex))
+      assert.are.equal(0, vim.fn.filereadable(proj.view_pdf .. ".tmp"))
+      assert.are.equal(0, vim.fn.filereadable(proj.view_synctex .. ".tmp"))
     end)
 
     it("returns log errors and leaves the snapshot untouched on failure", function()
