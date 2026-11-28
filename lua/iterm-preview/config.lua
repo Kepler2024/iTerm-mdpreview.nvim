@@ -12,9 +12,20 @@ M.defaults = {
   filetypes = { "markdown" },
   bridge_html = "/tmp/iterm-preview.html",
   custom_script = nil,
+  tex = {
+    enabled = true,
+    filetypes = { "tex" },
+    engine = "auto", -- auto | pdflatex | xelatex | lualatex
+    latexmk_args = {}, -- extra args appended to the latexmk command
+    out_dir = nil, -- nil → stdpath("cache")/iterm-preview/tex/<hash of root path>
+    port = 0, -- 0 → OS picks a free port
+    forward_sync = true, -- cursor movement scrolls the PDF
+    inverse_sync = true, -- double-click in the PDF jumps Neovim
+  },
 }
 
 local DIRECTIONS = { right = true, left = true, below = true, above = true }
+local TEX_ENGINES = { auto = true, pdflatex = true, xelatex = true, lualatex = true }
 
 -- Hand-rolled validation rather than vim.validate(): the table form of
 -- vim.validate is deprecated from Neovim 0.11 and will eventually be removed,
@@ -48,6 +59,39 @@ local function check(opts)
   end
   if opts.custom_script ~= nil and type(opts.custom_script) ~= "function" then
     bad("custom_script", "function|nil", opts.custom_script)
+  end
+
+  if type(opts.tex) ~= "table" then bad("tex", "table", opts.tex) end
+  if type(opts.tex.enabled) ~= "boolean" then bad("tex.enabled", "boolean", opts.tex.enabled) end
+  if type(opts.tex.filetypes) ~= "table" then bad("tex.filetypes", "table", opts.tex.filetypes) end
+  for i, ft in ipairs(opts.tex.filetypes) do
+    if type(ft) ~= "string" then bad("tex.filetypes[" .. i .. "]", "string", ft) end
+  end
+  if TEX_ENGINES[opts.tex.engine] ~= true then
+    error(
+      "tex.engine: expected one of auto|pdflatex|xelatex|lualatex, got "
+        .. tostring(opts.tex.engine),
+      0
+    )
+  end
+  if type(opts.tex.latexmk_args) ~= "table" then
+    bad("tex.latexmk_args", "table", opts.tex.latexmk_args)
+  end
+  for i, arg in ipairs(opts.tex.latexmk_args) do
+    if type(arg) ~= "string" then bad("tex.latexmk_args[" .. i .. "]", "string", arg) end
+  end
+  if opts.tex.out_dir ~= nil and type(opts.tex.out_dir) ~= "string" then
+    bad("tex.out_dir", "string|nil", opts.tex.out_dir)
+  end
+  local port = opts.tex.port
+  if type(port) ~= "number" or port ~= math.floor(port) or port < 0 or port > 65535 then
+    error(string.format("tex.port: expected integer 0..65535, got %s", tostring(port)), 0)
+  end
+  if type(opts.tex.forward_sync) ~= "boolean" then
+    bad("tex.forward_sync", "boolean", opts.tex.forward_sync)
+  end
+  if type(opts.tex.inverse_sync) ~= "boolean" then
+    bad("tex.inverse_sync", "boolean", opts.tex.inverse_sync)
   end
 end
 
