@@ -4,6 +4,7 @@ local CURL = "/usr/bin/curl"
 local TOKEN = "0123456789abcdef0123456789abcdef"
 local INDEX_HTML = "<!DOCTYPE html><title>tex-preview</title>\n"
 local APP_MJS = "export const app = 1;\n"
+local WASM = "\0asm-preview"
 local HELLO = { version = 4, status = "compiling", message = "tick" }
 
 local parents = {}
@@ -32,9 +33,10 @@ local function sha256_file(path) return vim.fn.sha256(read_file(path)) end
 local function make_root()
   local parent = vim.fn.tempname()
   vim.fn.delete(parent, "rf")
-  vim.fn.mkdir(parent .. "/static", "p")
+  vim.fn.mkdir(parent .. "/vendor", "p")
   write_file(parent .. "/index.html", INDEX_HTML)
-  write_file(parent .. "/static/app.mjs", APP_MJS)
+  write_file(parent .. "/app.mjs", APP_MJS)
+  write_file(parent .. "/vendor/x.wasm", WASM)
   parents[#parents + 1] = parent
   return parent
 end
@@ -119,8 +121,8 @@ local function start_server(overrides)
   return srv
 end
 
-local function spawn_events(url, sink)
-  return track(vim.system({ CURL, "-N", "-sS", "--max-time", "5", url }, {
+local function spawn_events(url, sink, max_time)
+  return track(vim.system({ CURL, "-N", "-sS", "--max-time", tostring(max_time or 8), url }, {
     text = true,
     stdout = function(_, data)
       if data then sink[#sink + 1] = data end
@@ -185,14 +187,20 @@ describe("tex server", function()
       header_has(res, "Content-Type: text/javascript")
     end)
 
-    it("serves .wasm as application/wasm", function()
-      local wasm = "\0asm-preview"
-      write_file(root .. "/static/vendor/pdfjs/wasm/qcms_bg.wasm", wasm)
+    it("GET /<token>/static/vendor/x.wasm is application/wasm", function()
       local srv = start_server()
-      local res = http("GET", srv.url .. "static/vendor/pdfjs/wasm/qcms_bg.wasm")
+      local res = http("GET", srv.url .. "static/vendor/x.wasm")
       assert_status(res, "200")
-      assert.are.equal(wasm, res.body)
+      assert.are.equal(WASM, res.body)
       header_has(res, "Content-Type: application/wasm")
+    end)
+
+    it("GET /<token>/static/index.html is 200", function()
+      local srv = start_server()
+      local res = http("GET", srv.url .. "static/index.html")
+      assert_status(res, "200")
+      assert.are.equal(INDEX_HTML, res.body)
+      header_has(res, "Content-Type: text/html")
     end)
 
     it("GET /<token>/static/../../etc/passwd is 404", function()
@@ -268,6 +276,15 @@ describe("tex server", function()
       assert.are.equal(size, #read_file(out))
       assert.are.equal(expect, sha256_file(out))
     end)
+
+    it("GET pdf returns 500 when get_pdf_path throws", function()
+      local srv = start_server({
+        get_pdf_path = function() error("pdf failed") end,
+      })
+      local res = http("GET", srv.url .. "pdf", { max_time = 2 })
+      assert_status(res, "500")
+      header_has(res, "Connection: close")
+    end)
   end)
 
   describe("inverse", function()
@@ -338,9 +355,10 @@ describe("tex server", function()
           end
         )
       )
+      assert.are.equal(2, srv:client_count())
       dead:kill(9)
       dead:wait(2000)
-      vim.wait(200)
+      assert.is_true(vim.wait(2000, function() return srv:client_count() == 1 end))
       local ok, err = pcall(function() srv:broadcast("reload", { version = 9 }) end)
       assert.is_true(ok, tostring(err))
       local needle = "event: reload\ndata: " .. vim.json.encode({ version = 9 })
@@ -349,6 +367,18 @@ describe("tex server", function()
       )
       live:kill(15)
       live:wait(2000)
+    end)
+
+    it("GET events returns 500 when get_hello throws and the server keeps serving", function()
+      local srv = start_server({
+        get_hello = function() error("hello failed") end,
+      })
+      local res = http("GET", srv.url .. "events", { max_time = 2 })
+      assert_status(res, "500")
+      header_has(res, "Connection: close")
+      local again = http("GET", srv.url)
+      assert_status(again, "200")
+      assert.are.equal(INDEX_HTML, again.body)
     end)
   end)
 
@@ -382,9 +412,20 @@ describe("tex server", function()
       assert.are.equal(INDEX_HTML, again.body)
     end)
 
-    it("stop is idempotent", function()
+    it("stop closes a connected SSE client and is idempotent", function()
       local srv = start_server()
+      local chunks = {}
+      local job = spawn_events(srv.url .. "events", chunks)
+      assert.is_true(
+        vim.wait(
+          2000,
+          function() return table.concat(chunks):find("event: hello", 1, true) ~= nil end
+        )
+      )
+      assert.are.equal(1, srv:client_count())
       srv:stop()
+      local result = job:wait(2000)
+      assert.is_not_nil(result, "SSE client still running after stop()")
       srv:stop()
     end)
   end)

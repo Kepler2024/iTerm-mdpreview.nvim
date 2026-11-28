@@ -63,14 +63,22 @@ local function route_target(token, target)
   if #segs == 1 and (segs[1] == "pdf" or segs[1] == "events" or segs[1] == "inverse") then
     return segs[1]
   end
+  -- URL /<token>/static/<path> is <static_root>/<path>, not <static_root>/static/<path>.
   if segs[1] ~= "static" or #segs < 2 then return "deny" end
   local parts = {}
-  for i = 1, #segs do
+  for i = 2, #segs do
     local decoded = decode_segment(segs[i])
     if not decoded then return "deny" end
     parts[#parts + 1] = decoded
   end
   return "file", table.concat(parts, "/")
+end
+
+-- luv's write() returns nil, err on EPIPE/EBADF and does not run the callback.
+local function uv_write(handle, data, callback)
+  local ok, ret, err = pcall(function() return handle:write(data, callback) end)
+  if not ok or ret == nil then return false, ok and (err or "write failed") or ret end
+  return true
 end
 
 local function read_file(path)
@@ -127,21 +135,19 @@ queue_writes = function(client, next_chunk, on_done)
       finish("dropped")
       return
     end
-    local ok, err = pcall(function()
-      client.handle:write(chunk, function(werr)
-        if client.dropped or werr then
-          finish(werr or "dropped")
-          return
-        end
-        local nxt = next_chunk()
-        if not nxt then
-          finish(nil)
-          return
-        end
-        write_one(nxt)
-      end)
+    local queued, werr = uv_write(client.handle, chunk, function(cb_err)
+      if client.dropped or cb_err then
+        finish(cb_err or "dropped")
+        return
+      end
+      local nxt = next_chunk()
+      if not nxt then
+        finish(nil)
+        return
+      end
+      write_one(nxt)
     end)
-    if not ok then finish(err) end
+    if not queued then finish(werr or "write failed") end
   end
   local first = next_chunk()
   if not first then
@@ -152,6 +158,7 @@ queue_writes = function(client, next_chunk, on_done)
 end
 
 send_body = function(server, client, head, body)
+  client.started = true
   body = body or ""
   local sent_head = false
   local pos = 1
@@ -200,12 +207,10 @@ write_to_sse = function(server, payload)
   end
   for _, client in ipairs(list) do
     if not client.dropped and client.handle and not client.handle:is_closing() then
-      local ok = pcall(function()
-        client.handle:write(payload, function(werr)
-          if werr then drop(server, client) end
-        end)
+      local queued = uv_write(client.handle, payload, function(werr)
+        if werr then drop(server, client) end
       end)
-      if not ok then drop(server, client) end
+      if not queued then drop(server, client) end
     end
   end
 end
@@ -220,6 +225,8 @@ local function send_pdf(server, client)
 end
 
 local function send_events(server, client)
+  -- Build the hello payload before marking the client SSE. A throw here must
+  -- still be able to send 500; mode = "sse" means bytes may already be out.
   local payload = table.concat({
     "HTTP/1.1 200 OK",
     "Content-Type: text/event-stream",
@@ -229,13 +236,12 @@ local function send_events(server, client)
     "",
   }, "\r\n") .. sse_frame("hello", server.opts.get_hello())
   client.mode = "sse"
+  client.started = true
   server.sse[#server.sse + 1] = client
-  local ok = pcall(function()
-    client.handle:write(payload, function(werr)
-      if werr then drop(server, client) end
-    end)
+  local queued = uv_write(client.handle, payload, function(werr)
+    if werr then drop(server, client) end
   end)
-  if not ok then drop(server, client) end
+  if not queued then drop(server, client) end
 end
 
 local function send_inverse(server, client, body)
@@ -351,7 +357,21 @@ local function on_read(server, client, err, data)
   -- Reply on this callback. vim.system():wait() pumps libuv but not the
   -- vim.schedule queue, so deferring the response deadlocks curl. Editor API
   -- stays out of this path; on_inverse is scheduled by the inverse handler.
-  if not client.dropped and not server.stopped then dispatch(server, client, raw) end
+  if client.dropped or server.stopped then return end
+  local ok = pcall(dispatch, server, client, raw)
+  if ok or client.dropped then return end
+  if client.started then
+    drop(server, client)
+    return
+  end
+  local sent = pcall(
+    function()
+      send_status(server, client, 500, "Internal Server Error", {
+        "Content-Type: text/plain",
+      }, "Internal Server Error")
+    end
+  )
+  if not sent then drop(server, client) end
 end
 
 local function accept(server)
@@ -385,6 +405,14 @@ function M.mime(path)
 end
 
 function Server:broadcast(event, data) write_to_sse(self, sse_frame(event, data)) end
+
+function Server:client_count()
+  local n = 0
+  for i = 1, #self.sse do
+    if not self.sse[i].dropped then n = n + 1 end
+  end
+  return n
+end
 
 function Server:stop()
   if self.stopped then return end
