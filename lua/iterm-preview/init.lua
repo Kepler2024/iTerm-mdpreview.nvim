@@ -49,11 +49,16 @@ local function register_autocmds(opts)
   vim.api.nvim_create_autocmd({ "BufWipeout", "BufDelete" }, {
     group = group,
     callback = function(args)
-      -- Only tear down when the *previewed* buffer goes away. Matching on bufnr
-      -- (not just filetype) avoids killing the preview when an unrelated
-      -- markdown buffer is closed. BufWipeout/BufDelete (not BufUnload) also
-      -- spares the preview from `:edit` reloads of the same buffer.
       if not state.has_session() then return end
+      if state.backend == "tex" then
+        -- A multi-file TeX project stays up until the last project buffer goes.
+        if require("iterm-preview.tex").should_close(args.buf) then M.stop() end
+        return
+      end
+      -- Markdown: only tear down when the *previewed* buffer goes away.
+      -- Matching on bufnr (not just filetype) avoids killing the preview when
+      -- an unrelated markdown buffer is closed. BufWipeout/BufDelete (not
+      -- BufUnload) also spares the preview from `:edit` reloads.
       if args.buf ~= state.bufnr then return end
       M.stop()
     end,
@@ -78,12 +83,21 @@ function M.setup(user_opts)
   register_autocmds(opts)
 end
 
-local function is_supported_ft(ft)
-  local fts = (M._opts and M._opts.filetypes) or { "markdown" }
-  for _, f in ipairs(fts) do
-    if f == ft then return true end
+local function list_has(list, ft)
+  if type(list) ~= "table" then return false end
+  for _, name in ipairs(list) do
+    if name == ft then return true end
   end
   return false
+end
+
+local function stop_other_backend(backend)
+  if state.backend == backend then return end
+  if state.backend == "tex" then
+    require("iterm-preview.tex").stop()
+  elseif state.backend == "markdown" then
+    pcall(vim.fn["mkdp#util#stop_preview"])
+  end
 end
 
 function M.preview()
@@ -91,17 +105,21 @@ function M.preview()
     log.error("setup() not called; add require('iterm-preview').setup() to your config")
     return
   end
-  if not is_supported_ft(vim.bo.filetype) then
-    log.error(
-      "not a preview-able buffer (filetype '" .. vim.bo.filetype .. "'); open a markdown file first"
-    )
+  local ft = vim.bo.filetype
+  if list_has(M._opts.filetypes, ft) then
+    if vim.fn.exists(":MarkdownPreview") ~= 2 then
+      log.error("iamcco/markdown-preview.nvim not installed (or not loaded for this buffer)")
+      return
+    end
+    vim.cmd("MarkdownPreview")
     return
   end
-  if vim.fn.exists(":MarkdownPreview") ~= 2 then
-    log.error("iamcco/markdown-preview.nvim not installed (or not loaded for this buffer)")
+  local tex_opts = M._opts.tex
+  if tex_opts and tex_opts.enabled and list_has(tex_opts.filetypes, ft) then
+    require("iterm-preview.tex").start(vim.api.nvim_get_current_buf(), M._opts, M.open_url)
     return
   end
-  vim.cmd("MarkdownPreview")
+  log.error("not a preview-able buffer (filetype '" .. ft .. "'); open a markdown or TeX file")
 end
 
 function M.stop()
@@ -117,32 +135,37 @@ function M.stop()
     iterm.close_split(state.session_id, M._opts)
     state.clear()
   end
+  require("iterm-preview.tex").stop()
   -- Call mkdp's underlying stop function directly to avoid recursing into our
   -- own :MarkdownPreviewStop override.
   pcall(vim.fn["mkdp#util#stop_preview"])
 end
 
-function M.open_url(url)
-  if not M._opts then return end
+function M.open_url(url, backend)
+  if not M._opts then return false end
+  if backend == nil then backend = "markdown" end
   -- Single-preview model: at most one pane at a time. Always close an existing
-  -- pane before opening a new one so re-previewing (e.g. on a second markdown
-  -- file) never orphans a split the plugin can no longer track or close.
+  -- pane before opening a new one so re-previewing never orphans a split the
+  -- plugin can no longer track or close. A different backend is stopped first
+  -- (tex kills latexmk; markdown stops mkdp) so the old server does not linger.
   if state.has_session() then
+    stop_other_backend(backend)
     iterm.close_split(state.session_id, M._opts)
     state.clear()
   end
   local buf = vim.api.nvim_get_current_buf()
   local session_id = iterm.open_split(url, M._opts)
   if session_id and session_id ~= "" then
-    state.set(session_id, url, buf)
+    state.set(session_id, url, buf, backend)
     log.debug("preview opened (session " .. session_id .. "); override installed")
     install_stop_override()
     -- mkdp may have just installed its buffer-local command on this buffer;
     -- schedule a re-override after the current event chain settles.
     vim.schedule(function() override_for_buffer(buf) end)
-  else
-    log.error("failed to open iTerm preview split; run :checkhealth iterm-preview")
+    return true
   end
+  log.error("failed to open iTerm preview split; run :checkhealth iterm-preview")
+  return false
 end
 
 function M.get_opts() return M._opts end

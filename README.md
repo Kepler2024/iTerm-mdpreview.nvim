@@ -8,7 +8,7 @@
 
 # iterm-preview.nvim
 
-Live Markdown preview that renders **inside your terminal** !
+Live Markdown and LaTeX preview that renders **inside your terminal** !
 
 ![CI](https://github.com/Kepler2024/iTerm-preview.nvim/actions/workflows/ci.yml/badge.svg)
 ![Neovim](https://img.shields.io/badge/Neovim-0.10%2B-57A143?logo=neovim&logoColor=white)
@@ -21,6 +21,9 @@ Live Markdown preview that renders **inside your terminal** !
 terminal workflow falls apart. This plugin hijacks the preview hand-off from
 [`iamcco/markdown-preview.nvim`](https://github.com/iamcco/markdown-preview.nvim) and routes it into a
 right-hand **iTerm2 browser pane** instead. Same live reload, same renderer, but minus the window juggling.
+
+Full `.tex` documents preview in the same pane too: compiled by `latexmk`, refreshed on save, with
+SyncTeX jumps in both directions. See [TeX preview](#tex-preview).
 
 <p align="center">
   <img src="assets/preview.gif" alt="Neovim on the left, live Markdown preview in an iTerm2 browser split on the right" width="100%"><br>
@@ -75,6 +78,7 @@ right-hand **iTerm2 browser pane** instead. Same live reload, same renderer, but
 | iTerm2 | **3.5.0+** 
 | Neovim | 0.10+ 
 | Dependency | [`iamcco/markdown-preview.nvim`](https://github.com/iamcco/markdown-preview.nvim) |
+| TeX (optional) | [MacTeX](https://tug.org/mactex/): `latexmk` and `synctex` on `PATH`, only for `.tex` preview |
  
 
 ---
@@ -144,23 +148,52 @@ terminal drive iTerm.
 ## Usage
 
 ```vim
-:ItermMdPreview        " preview the current buffer in an iTerm split
-:ItermMdPreviewStop    " close the pane and stop the server
+:ItermPreview          " preview the current markdown or TeX buffer in an iTerm split
+:ItermPreviewStop      " close the pane and stop the server
 ```
 
 Keymaps Config:
 ```lua
-vim.keymap.set("n", "<leader>mp", "<cmd>ItermMdPreview<cr>",     { desc = "Markdown preview (iTerm)" })
-vim.keymap.set("n", "<leader>ms", "<cmd>ItermMdPreviewStop<cr>", { desc = "Stop markdown preview" })
+vim.keymap.set("n", "<leader>mp", "<cmd>ItermPreview<cr>",     { desc = "Preview in iTerm (markdown / TeX)" })
+vim.keymap.set("n", "<leader>ms", "<cmd>ItermPreviewStop<cr>", { desc = "Stop iTerm preview" })
 ```
 
 | Command | What it does |
 |---|---|
-| `:ItermMdPreview` | **Open** the preview in an iTerm split (the command to reach for) |
-| `:ItermMdPreviewStop` | **Close** the split *and* stop the preview server |
+| `:ItermPreview` | **Open** the preview in an iTerm split: markdown via mkdp, TeX via latexmk (the command to reach for) |
+| `:ItermPreviewStop` | **Close** the split *and* stop the preview server (and any running TeX build) |
+| `:ItermMdPreview` / `:ItermMdPreviewStop` | Aliases of the two above, kept for existing configs |
 | `:MarkdownPreview` | Alias: mkdp's own command, transparently rerouted into the split |
 | `:MarkdownPreviewStop` | Alias: overridden so it closes the split *and* stops the server |
 | `:checkhealth iterm-preview` | Diagnose platform, iTerm version, automation permission, profile wiring |
+
+---
+
+## TeX preview
+
+Full `.tex` documents preview in the same split, compiled by a real TeX engine — not KaTeX, not a
+lossy TeX→HTML conversion. You see exactly the PDF `latexmk` produces.
+
+```vim
+:ItermPreview          " in a .tex buffer: compile with latexmk and show the PDF in the split
+:ItermPreviewStop      " close the split, stop the server, kill a running build
+```
+
+| | |
+|---|---|
+| **Refresh** | Every `:w` of a file in the document (`.tex`, `.bib`, `.sty`, `.cls` under the main file's folder) recompiles. The pane reloads in place and then follows your cursor (with `tex.forward_sync = false` it keeps the page you were reading). |
+| **Errors** | Go to their own quickfix list (`:copen`), titled `iterm-preview: latexmk`. Your other quickfix lists are left alone. The last good PDF stays on screen with a red banner until the next successful build. |
+| **Cursor → PDF** | Moving the cursor scrolls the PDF to the matching spot (SyncTeX). |
+| **PDF → cursor** | Double-click in the PDF: Neovim jumps to that source line and the keyboard goes back to Neovim. |
+| **Multi-file** | Put `% !TEX root = main.tex` in the first 20 lines of each chapter. Closing one chapter's buffer keeps the preview; it ends when the last buffer of the document is closed. |
+| **Engine** | `% !TEX program = xelatex` (or `lualatex`, `pdflatex`) in the main file wins; otherwise a `latexmkrc` in the folder is respected; otherwise `fontspec`, `xeCJK`, `ctex` or a `ctexart`/`ctexbook`/… class selects XeLaTeX; otherwise pdfLaTeX. |
+| **Build files** | Go to Neovim's cache dir (`stdpath("cache")/iterm-preview/tex/…`), never next to your sources. |
+
+Compiling takes a second or more, so TeX refreshes on save rather than while you type. It needs
+[MacTeX](https://tug.org/mactex/) (`latexmk` and `synctex` on `PATH`; without them `:ItermPreview` says so
+and markdown keeps working); the viewer is a bundled copy
+of [PDF.js](https://mozilla.github.io/pdf.js/) and works offline. No extra iTerm setup: it uses the
+same Browser profile as markdown.
 
 ---
 
@@ -181,6 +214,16 @@ require("iterm-preview").setup({
   filetypes = { "markdown" },                 -- forwarded to g:mkdp_filetypes
   bridge_html = "/tmp/iterm-preview.html",  -- meta-refresh bridge; must match the profile's Custom URL
   custom_script = nil,                        -- function(url) -> AppleScript string (full escape hatch)
+  tex = {
+    enabled = true,
+    filetypes = { "tex", "plaintex" },        -- chapters without \documentclass are "plaintex"
+    engine = "auto",                          -- auto | pdflatex | xelatex | lualatex
+    latexmk_args = {},                        -- extra latexmk args, e.g. { "-shell-escape" }
+    out_dir = nil,                            -- nil → stdpath("cache")/iterm-preview/tex/<hash>
+    port = 0,                                 -- viewer server port; 0 → pick a free one
+    forward_sync = true,                      -- cursor movement scrolls the PDF
+    inverse_sync = true,                      -- double-click in the PDF jumps Neovim
+  },
 })
 ```
 
@@ -192,6 +235,8 @@ With thanks to the projects this plugin plugs into:
 
 - **[markdown-preview.nvim](https://github.com/iamcco/markdown-preview.nvim)** for the Markdown rendering and live reload.
 - **[iTerm2](https://iterm2.com/)** (3.5+) for the Browser-type split the preview runs in.
+- **[PDF.js](https://mozilla.github.io/pdf.js/)** (bundled, Apache-2.0) for rendering the TeX preview.
+- **[latexmk](https://ctan.org/pkg/latexmk)** and **[SyncTeX](https://github.com/jlaurens/synctex)** for building TeX and jumping between source and PDF.
 
 ## Buy me a coffee
 

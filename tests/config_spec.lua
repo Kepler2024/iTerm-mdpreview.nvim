@@ -34,4 +34,41 @@ describe("config.merge", function()
     local opts = config.merge({ custom_script = function(url) return url end })
     assert.is_function(opts.custom_script)
   end)
+
+  it("defaults tex.engine, tex.port, and tex.forward_sync", function()
+    local opts = config.merge(nil)
+    assert.are.equal("auto", opts.tex.engine)
+    assert.are.equal(0, opts.tex.port)
+    assert.is_true(opts.tex.forward_sync)
+  end)
+
+  it("keeps tex.filetypes when engine is overridden", function()
+    local opts = config.merge({ tex = { engine = "xelatex" } })
+    assert.are.equal("xelatex", opts.tex.engine)
+    assert.are.same({ "tex", "plaintex" }, opts.tex.filetypes)
+  end)
+
+  it("rejects an unknown tex.engine", function()
+    assert.has_error(
+      function() config.merge({ tex = { engine = "context" } }) end,
+      "tex.engine: expected one of auto|pdflatex|xelatex|lualatex, got context"
+    )
+  end)
+
+  it("rejects tex.port below 0 or above 65535", function()
+    assert.has_error(function() config.merge({ tex = { port = -1 } }) end)
+    assert.has_error(function() config.merge({ tex = { port = 70000 } }) end)
+  end)
+
+  it("rejects a string tex.latexmk_args", function()
+    assert.has_error(function() config.merge({ tex = { latexmk_args = "-shell-escape" } }) end)
+  end)
+
+  it("rejects a numeric tex.out_dir", function()
+    assert.has_error(function() config.merge({ tex = { out_dir = 3 } }) end)
+  end)
+
+  it("rejects a string tex.enabled", function()
+    assert.has_error(function() config.merge({ tex = { enabled = "yes" } }) end)
+  end)
 end)

@@ -2,10 +2,10 @@ local M = {}
 
 local log = require("iterm-preview.log")
 
-local function plugin_root()
-  local source = debug.getinfo(1, "S").source:sub(2)
-  return vim.fn.fnamemodify(source, ":h:h:h")
-end
+-- Absolute at load time, so a later :cd does not move the AppleScript.
+local PLUGIN_ROOT = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
+
+local function plugin_root() return PLUGIN_ROOT end
 
 local function script_path(name) return plugin_root() .. "/scripts/" .. name end
 
@@ -77,6 +77,30 @@ function M.close_split(session_id, opts)
     "osascript",
     script_path("close_split.applescript"),
     session_id,
+    opts.iterm_app or "iTerm",
+  })
+end
+
+-- ITERM_SESSION_ID looks like "w0t1p2:<uuid>". The uuid is what iTerm's
+-- AppleScript session id / unique ID matches; the wXtYpZ prefix is not stable.
+function M.current_session_uuid()
+  local id = vim.env.ITERM_SESSION_ID
+  if type(id) ~= "string" or id == "" then return nil end
+  local uuid = id:match("^[^:]*:(.+)$")
+  if type(uuid) ~= "string" or uuid == "" then return nil end
+  return uuid
+end
+
+function M.focus_session(uuid, opts)
+  -- Outside iTerm this variable is unset. Skipping avoids activating iTerm
+  -- and stealing focus from the terminal the user is actually in.
+  if type(vim.env.ITERM_SESSION_ID) ~= "string" or vim.env.ITERM_SESSION_ID == "" then return end
+  if type(uuid) ~= "string" or uuid == "" then return end
+  opts = opts or {}
+  run({
+    "osascript",
+    script_path("focus_session.applescript"),
+    uuid,
     opts.iterm_app or "iTerm",
   })
 end

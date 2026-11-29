@@ -53,6 +53,21 @@ A global fallback override is kept too, for the rare case where `:MarkdownPrevie
     error is actionable (not a stack trace)
 [ ] Automation permission revoked → :checkhealth flags it; preview prints
     a clear error pointing at System Settings
+[ ] :ItermPreview in main.tex (xelatex + xeCJK, path with a space and CJK)
+    → pane shows the PDF, focus stays in Neovim, no build files in the source dir
+[ ] :w after an edit → pane reloads without a flash and follows the cursor;
+    with tex.forward_sync = false it stays on the same page
+[ ] :w with an undefined macro → red banner, quickfix "iterm-preview: latexmk"
+    points at the line, the previous PDF stays; a user's own quickfix list survives
+[ ] Fix the error and :w → banner clears, our quickfix list is emptied
+[ ] Move the cursor in a chapter (% !TEX root) → PDF scrolls to that spot
+[ ] Double-click in the PDF → cursor jumps to the source line, focus back in Neovim
+[ ] :ItermPreview directly in a plaintex chapter → previews the main document
+[ ] :bd one chapter → preview stays; close the last document buffer → pane closes
+[ ] tex preview open, then :ItermPreview in a markdown buffer → TeX server stops,
+    exactly one (markdown) pane remains; and back again
+[ ] :ItermPreviewStop during a long compile → pane closes, no latexmk/pdflatex left
+[ ] :checkhealth iterm-preview → TeX section lists latexmk, synctex, engines
 ```
 
 ## Reporting bugs
