@@ -1,4 +1,4 @@
-*iterm-preview.txt*    Markdown preview rendered inside an iTerm2 browser split
+*iterm-preview.txt*    Markdown and TeX preview inside an iTerm2 browser split
 
 ==============================================================================
 CONTENTS                                            *iterm-preview-contents*
@@ -11,13 +11,15 @@ CONTENTS                                            *iterm-preview-contents*
   6. Health .................... |iterm-preview-health|
   7. Troubleshooting ........... |iterm-preview-troubleshooting|
   8. Architecture .............. |iterm-preview-architecture|
+  9. TeX preview ............... |iterm-preview-tex|
 
 ==============================================================================
 1. INTRODUCTION                                        *iterm-preview-intro*
 
 iterm-preview.nvim hooks into iamcco/markdown-preview.nvim's
 `g:mkdp_browserfunc` and routes the preview URL into an iTerm2 Browser-type
-split instead of the system browser.
+split instead of the system browser. Full `.tex` documents preview in the
+same split, compiled by latexmk (see |iterm-preview-tex|).
 
 ==============================================================================
 2. REQUIREMENTS                                 *iterm-preview-requirements*
@@ -26,6 +28,7 @@ split instead of the system browser.
   - iTerm2 3.5.0+ (Browser session support)
   - Neovim 0.10+
   - iamcco/markdown-preview.nvim
+  - Optional, for TeX: MacTeX (`latexmk`, `synctex` on PATH)
   - Automation permission: Neovim/Terminal -> iTerm
 
 ==============================================================================
@@ -65,6 +68,16 @@ Default options:
       filetypes = { "markdown" },
       bridge_html = "/tmp/iterm-preview.html",
       custom_script = nil,
+      tex = {
+        enabled = true,
+        filetypes = { "tex", "plaintex" },
+        engine = "auto",
+        latexmk_args = {},
+        out_dir = nil,
+        port = 0,
+        forward_sync = true,
+        inverse_sync = true,
+      },
     }
 <
 
@@ -73,13 +86,22 @@ Default options:
 `profile`           iTerm Browser-type profile name (default: "Browser")
 `bridge_html`       meta-refresh HTML path; must match profile's Custom URL
 `custom_script`     function(url) -> AppleScript string; overrides bundled script
+`tex.filetypes`     filetypes that use the TeX backend
+`tex.engine`        auto | pdflatex | xelatex | lualatex (|iterm-preview-tex-engine|)
+`tex.latexmk_args`  extra arguments appended to the latexmk command
+`tex.out_dir`       build directory; nil -> stdpath("cache")/iterm-preview/tex/<hash>
+`tex.port`          viewer server port on 127.0.0.1; 0 picks a free port
+`tex.forward_sync`  cursor movement scrolls the PDF
+`tex.inverse_sync`  double-click in the PDF moves the cursor
 
 ==============================================================================
 5. COMMANDS                                          *iterm-preview-commands*
 
 Primary commands:
-  *:ItermMdPreview*      Open markdown preview in an iTerm split
-  *:ItermMdPreviewStop*  Close the split and stop the preview server
+  *:ItermPreview*        Open a markdown or TeX preview in an iTerm split
+  *:ItermPreviewStop*    Close the split, stop the server and any TeX build
+  *:ItermMdPreview*      Alias of :ItermPreview (kept for existing configs)
+  *:ItermMdPreviewStop*  Alias of :ItermPreviewStop
 
 Aliases (mkdp's own commands, transparently rerouted / overridden):
   *:MarkdownPreview*     Same as :ItermMdPreview
@@ -93,6 +115,8 @@ Aliases (mkdp's own commands, transparently rerouted / overridden):
 <
 
 Verifies platform, osascript, iTerm version, mkdp presence, and config state.
+The TeX section checks `latexmk` and `synctex`, lists the engines on PATH,
+confirms the viewer assets, and shows the active TeX session.
 
 ==============================================================================
 7. TROUBLESHOOTING                          *iterm-preview-troubleshooting*
@@ -126,5 +150,39 @@ Two invariants the codebase depends on:
    (nvim_buf_create_user_command), not global. mkdp itself registers a
    buffer-local version that takes precedence over any global override.
    See lua/iterm-preview/init.lua override_for_buffer().
+
+==============================================================================
+9. TEX PREVIEW                                            *iterm-preview-tex*
+
+`:ItermPreview` in a `tex` or `plaintex` buffer compiles the document with
+`latexmk` and shows the PDF in the same iTerm split markdown uses. Requires
+MacTeX (`latexmk`, `synctex` on PATH). No extra iTerm setup.
+
+Refresh       Every |:w| of a `.tex`, `.bib`, `.sty` or `.cls` file under the
+              main file's folder recompiles; the pane reloads and keeps the
+              page you were reading. One build runs at a time; a save during
+              a build queues one rebuild.
+Errors        Collected in a quickfix list of their own, titled
+              "iterm-preview: latexmk" (|:copen|). Other lists are untouched.
+              The last good PDF stays visible with an error banner.
+Forward sync  Moving the cursor scrolls the PDF to the matching position.
+Inverse sync  Double-click in the PDF: the cursor jumps to that source line
+              and keyboard focus returns to the Neovim pane.
+
+Main file                                            *iterm-preview-tex-root*
+  `% !TEX root = main.tex` in the first 20 lines of a chapter points at the
+  main file (relative to the chapter). Without it, the current file must
+  contain `\documentclass`.
+
+Engine                                             *iterm-preview-tex-engine*
+  With `tex.engine = "auto"` the first match wins:
+    1. `% !TEX program = xelatex|lualatex|pdflatex` in the main file
+    2. a `latexmkrc` / `.latexmkrc` in its folder (no engine flag is passed)
+    3. `\usepackage{fontspec}` or `{xeCJK}` in the preamble -> xelatex
+    4. pdflatex
+
+Build files go to `stdpath("cache")/iterm-preview/tex/<hash>/`, never into
+the source tree. The preview ends on |:ItermPreviewStop|, when another
+preview replaces it, or when the last buffer of the document is closed.
 
 vim:tw=78:ts=8:ft=help:norl:
