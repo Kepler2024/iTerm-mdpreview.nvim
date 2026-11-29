@@ -61,16 +61,25 @@ local function qf_live(id)
 end
 
 -- Own quickfix list, addressed by id. Replacing the current list would wipe
--- whatever the user was looking at.
+-- whatever the user was looking at. Updating by id does not select the list,
+-- so :copen would still show the user's list. Select ours only from the
+-- failure path. Success must leave the current list where it is.
+local function select_qf(s)
+  local nr = vim.fn.getqflist({ id = s.qf_id, nr = 0 }).nr
+  if type(nr) == "number" and nr > 0 then vim.cmd("silent " .. nr .. "chistory") end
+end
+
 local function set_qf(s, errors)
   local what = { title = QF_TITLE, items = errors or {} }
   if qf_live(s.qf_id) then
     what.id = s.qf_id
     vim.fn.setqflist({}, "r", what)
+    select_qf(s)
     return
   end
   vim.fn.setqflist({}, " ", what)
   s.qf_id = vim.fn.getqflist({ id = 0 }).id
+  select_qf(s)
 end
 
 local function clear_qf(s)
@@ -354,6 +363,17 @@ function M.start(buf, opts, open_url)
   if not proj then
     log.error(err or "could not resolve TeX project")
     return false
+  end
+  -- Port 0 can host the new listener before the old one is released, so a
+  -- failed restart keeps the running preview. A fixed port cannot: the old
+  -- socket is still bound, and listen fails with EADDRINUSE. Release that
+  -- session (tex.stop does not close the pane) before binding. The close is
+  -- async, so run the loop once or the port is still taken.
+  local port = tex_opts.port
+  if port == nil then port = 0 end
+  if port ~= 0 and session then
+    M.stop()
+    vim.uv.run("nowait")
   end
   local previous = session
   local s = {

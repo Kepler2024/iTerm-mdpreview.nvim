@@ -16,6 +16,17 @@ local CHAPTER = table.concat({
   "Gamma line three.",
   "",
 }, "\n")
+-- Long enough that latexmk is still running when the stop test sees it.
+local SLOW = table.concat({
+  "\\documentclass{article}",
+  "\\usepackage{lipsum}",
+  "\\begin{document}",
+  "\\lipsum[1-150]",
+  "\\lipsum[1-150]",
+  "\\lipsum[1-150]",
+  "\\end{document}",
+  "",
+}, "\n")
 
 local parents = {}
 local jobs = {}
@@ -111,19 +122,30 @@ local function require_tools()
   if not has_tool("synctex") then pending("synctex not installed") end
 end
 
-local function process_lines()
-  local ok, lines = pcall(vim.fn.systemlist, { "ps", "-axo", "pid=,command=" })
-  if not ok or type(lines) ~= "table" then error("ps failed: " .. tostring(lines)) end
-  return lines
+-- Wide ps so a long `-outdir=` is not truncated. This sandbox returns EPERM
+-- for ps; pgrep -f still matches the full command line.
+local function ps_lines()
+  local ok, lines = pcall(vim.fn.systemlist, { "ps", "-axww", "-o", "pid=,command=" })
+  if ok and type(lines) == "table" and vim.v.shell_error == 0 then return lines end
+  return nil
 end
 
+local function pgrep_fixed(text) return (text:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?%{%}%|%\\])", "\\%1")) end
+
 local function commands_containing(marker)
-  local hits = {}
-  for _, line in ipairs(process_lines()) do
-    local command = line:match("^%s*%d+%s+(.*)$") or line
-    if command:find(marker, 1, true) then hits[#hits + 1] = line end
+  local lines = ps_lines()
+  if lines then
+    local hits = {}
+    for _, line in ipairs(lines) do
+      local command = line:match("^%s*%d+%s+(.*)$") or line
+      if command:find(marker, 1, true) then hits[#hits + 1] = line end
+    end
+    return hits
   end
-  return hits
+  local hits = vim.fn.systemlist({ "pgrep", "-lf", pgrep_fixed(marker) })
+  local code = vim.v.shell_error
+  if code == 0 or code == 1 then return hits end
+  error("ps failed and pgrep failed: " .. tostring(code))
 end
 
 local function opts_for(out_dir)
@@ -294,7 +316,7 @@ describe("tex e2e", function()
     local parent = make_parent()
     local dir = parent .. "/论文 草稿"
     local out = project.normalize(parent .. "/out dir")
-    write_file(dir .. "/main.tex", MAIN)
+    write_file(dir .. "/main.tex", SLOW)
     write_file(dir .. "/chapters/a.tex", CHAPTER)
     vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/main.tex"))
     vim.bo.filetype = "tex"
@@ -307,16 +329,24 @@ describe("tex e2e", function()
     local ok = tex.start(buf, opts_for(out), function() return true end)
     assert.is_true(ok, table.concat(errors, "\n"))
     local compiler = instances[#instances]
+    local seen = {}
+    assert.is_true(
+      vim.wait(10000, function()
+        seen = commands_containing(out)
+        return #seen > 0
+      end),
+      "no process using " .. out .. " within 10s"
+    )
     tex.stop()
-    assert.is_true(vim.wait(5000, function() return compiler:busy() == false end))
     local still = {}
     assert.is_true(
-      vim.wait(8000, function()
+      vim.wait(3000, function()
         still = commands_containing(out)
         return #still == 0
       end),
       "process still using " .. out .. ":\n" .. table.concat(still, "\n")
     )
+    assert.is_true(vim.wait(5000, function() return compiler:busy() == false end))
     vim.wait(200, function() return false end)
     assert.are.same({}, errors)
   end)

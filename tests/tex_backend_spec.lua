@@ -387,6 +387,52 @@ describe("tex backend", function()
       assert.is_true(tex.is_active())
     end)
 
+    it("restarts on a fixed port after the previous server is stopped", function()
+      package.loaded["iterm-preview.tex.server"] = nil
+      local real_server = require("iterm-preview.tex.server")
+      local started = {}
+      local real_start = real_server.start
+      real_server.start = function(opts)
+        local srv, err = real_start(opts)
+        if srv then started[#started + 1] = srv end
+        return srv, err
+      end
+      package.loaded["iterm-preview.tex"] = nil
+      tex = require("iterm-preview.tex")
+
+      local probe = vim.uv.new_tcp()
+      assert.is_truthy(probe)
+      local bound, bind_err = probe:bind("127.0.0.1", 0)
+      assert.are.equal(0, bound, tostring(bind_err))
+      local port = probe:getsockname().port
+      probe:close()
+      vim.uv.run("nowait")
+
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      project_files(dir)
+      local buf = scratch_buf(dir .. "/main.tex", "tex")
+      vim.api.nvim_set_current_buf(buf)
+      local opts = tex_opts(out)
+      opts.tex.port = port
+      local errors = {}
+      log.error = function(msg) errors[#errors + 1] = msg end
+      assert.is_true(tex.start(buf, opts, open_recorder(true)), table.concat(errors, "\n"))
+      local first = tex.info().url
+      assert.is_truthy(first:find(":" .. port .. "/", 1, true))
+      assert.is_true(tex.start(buf, opts, open_recorder(true)), table.concat(errors, "\n"))
+      local second = tex.info().url
+      assert.is_truthy(second:find(":" .. port .. "/", 1, true))
+      assert.are_not.equal(first, second)
+      assert.are.equal(2, #started)
+      assert.are.equal(port, started[1].port)
+      assert.are.equal(port, started[2].port)
+      assert.is_true(started[1].stopped)
+      assert.is_false(started[2].stopped)
+      assert.is_true(tex.is_active())
+      log.error = saved_log_error
+    end)
+
     it("stop is idempotent and does not close the pane", function()
       local dir = make_dir("proj")
       local out = make_dir("out")
@@ -607,9 +653,10 @@ describe("tex backend", function()
         items = { { filename = "keep.txt", lnum = 2, text = "keep me", type = "E" } },
       })
       local mine_id = vim.fn.getqflist({ id = 0 }).id
-      started()
-      compilers[1]:finish(err_result("undefined control sequence"))
-
+      local function show_id(id)
+        local nr = vim.fn.getqflist({ id = id, nr = 0 }).nr
+        vim.cmd("silent " .. nr .. "chistory")
+      end
       local function find_title(title)
         local n = vim.fn.getqflist({ nr = "$" }).nr
         for i = 1, n do
@@ -619,6 +666,10 @@ describe("tex backend", function()
         return nil
       end
 
+      started()
+      compilers[1]:finish(err_result("undefined control sequence"))
+
+      assert.are.equal("iterm-preview: latexmk", vim.fn.getqflist({ title = 0 }).title)
       local mine = vim.fn.getqflist({ id = mine_id, title = 0, items = 0 })
       assert.are.equal("mine", mine.title)
       assert.are.equal("keep me", mine.items[1].text)
@@ -627,11 +678,23 @@ describe("tex backend", function()
       assert.are_not.equal(mine_id, ours.id)
       assert.are.equal("undefined control sequence", ours.items[1].text)
 
+      -- The next failure updates that list by id. It must become current again.
+      show_id(mine_id)
+      assert.are.equal("mine", vim.fn.getqflist({ title = 0 }).title)
       local buf = vim.api.nvim_get_current_buf()
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "still broken" })
+      vim.cmd("write!")
+      compilers[1]:finish(err_result("undefined control sequence"))
+      assert.are.equal("iterm-preview: latexmk", vim.fn.getqflist({ title = 0 }).title)
+      mine = vim.fn.getqflist({ id = mine_id, title = 0, items = 0 })
+      assert.are.equal("keep me", mine.items[1].text)
+
+      -- Success clears our list and does not change which list is current.
+      show_id(mine_id)
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "fixed" })
       vim.cmd("write!")
       compilers[1]:finish(ok_result())
-
+      assert.are.equal("mine", vim.fn.getqflist({ title = 0 }).title)
       mine = vim.fn.getqflist({ id = mine_id, title = 0, items = 0 })
       assert.are.equal("mine", mine.title)
       assert.are.equal("keep me", mine.items[1].text)
