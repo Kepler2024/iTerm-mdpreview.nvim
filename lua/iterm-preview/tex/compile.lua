@@ -10,6 +10,15 @@ local ENGINE_FLAG = {
 
 local FATAL = "==> Fatal error occurred"
 local MAX_MIRROR_DEPTH = 4
+local MAX_WALK_DIRS = 2000
+local BUNDLE_SUFFIXES = {
+  ".app",
+  ".bundle",
+  ".framework",
+  ".photoslibrary",
+  ".xcodeproj",
+  ".xcworkspace",
+}
 
 local function read_all(path)
   local fd = io.open(path, "r")
@@ -51,13 +60,37 @@ function M.build_cmd(proj, tex_opts, first)
   return cmd
 end
 
-function M.prepare_dirs(proj)
+local function skipped_dir(name)
+  if name:sub(1, 1) == "." or name == "node_modules" or name == "Library" then return true end
+  local lower = name:lower()
+  for i = 1, #BUNDLE_SUFFIXES do
+    local suffix = BUNDLE_SUFFIXES[i]
+    if lower:sub(-#suffix) == suffix then return true end
+  end
+  return false
+end
+
+-- Network mounts often report "unknown". fs_stat is the type we can trust.
+local function entry_kind(dir, name, typ)
+  if typ ~= "unknown" then return typ end
+  local stat = vim.uv.fs_stat(dir .. "/" .. name)
+  if type(stat) ~= "table" then return nil end
+  return stat.type
+end
+
+local function unwalkable(dir)
+  if dir == "/" then return true end
+  local home = vim.uv.os_homedir()
+  if type(home) ~= "string" or home == "" then return false end
+  return dir == project.normalize(home)
+end
+
+-- Relative directories under proj.dir that contain a .tex file, depth <= 4.
+-- Empty when the root is $HOME or "/". The caller mkdirs them under out_dir.
+local function collect_mirror(proj)
   local out_dir = project.normalize(proj.out_dir)
   local root = project.normalize(proj.dir)
-  vim.fn.mkdir(out_dir, "p")
-  vim.fn.mkdir(project.normalize(proj.view_dir), "p")
-
-  local function skipped(name) return name:sub(1, 1) == "." or name == "node_modules" end
+  if unwalkable(root) then return {} end
 
   local function inside_out(path)
     return path == out_dir or path:sub(1, #out_dir + 1) == out_dir .. "/"
@@ -69,24 +102,27 @@ function M.prepare_dirs(proj)
     while true do
       local name, typ = vim.uv.fs_scandir_next(handle)
       if not name then return false end
-      if typ == "file" and name:sub(-4) == ".tex" then return true end
+      if entry_kind(dir, name, typ) == "file" and name:sub(-4) == ".tex" then return true end
     end
   end
 
+  local rels = {}
+  local seen = 0
+
   local function walk(abs, rel, depth)
+    if seen >= MAX_WALK_DIRS then return end
+    seen = seen + 1
     local handle = vim.uv.fs_scandir(abs)
     if not handle then return end
     while true do
       local name, typ = vim.uv.fs_scandir_next(handle)
       if not name then break end
-      if typ == "directory" and not skipped(name) then
+      if entry_kind(abs, name, typ) == "directory" and not skipped_dir(name) then
         local child = project.normalize(abs .. "/" .. name)
         if not inside_out(child) then
           local child_rel = rel == "" and name or (rel .. "/" .. name)
           local child_depth = depth + 1
-          if child_depth <= MAX_MIRROR_DEPTH and has_tex(child) then
-            vim.fn.mkdir(out_dir .. "/" .. child_rel, "p")
-          end
+          if child_depth <= MAX_MIRROR_DEPTH and has_tex(child) then rels[#rels + 1] = child_rel end
           if child_depth < MAX_MIRROR_DEPTH then walk(child, child_rel, child_depth) end
         end
       end
@@ -94,6 +130,41 @@ function M.prepare_dirs(proj)
   end
 
   walk(root, "", 0)
+  return rels
+end
+
+-- `mirror` is the list from the compiler's first run. Passing it skips the walk.
+function M.prepare_dirs(proj, mirror)
+  local out_dir = project.normalize(proj.out_dir)
+  vim.fn.mkdir(out_dir, "p")
+  vim.fn.mkdir(project.normalize(proj.view_dir), "p")
+  local rels = mirror or collect_mirror(proj)
+  for i = 1, #rels do
+    vim.fn.mkdir(out_dir .. "/" .. rels[i], "p")
+  end
+  return rels
+end
+
+-- latexmk: "I can't write on file `chapters/a.aux'." Directory part, any depth.
+local function aux_outdir_rels(text)
+  local rels = {}
+  local seen = {}
+  for line in (text or ""):gmatch("[^\r\n]+") do
+    local path = line:match("I can't write on file `([^`]+)'")
+    if
+      path
+      and path:sub(-4) == ".aux"
+      and path:sub(1, 1) ~= "/"
+      and not path:find("%.%.", 1, true)
+    then
+      local dir = path:match("^(.*)/[^/]+$")
+      if dir and dir ~= "" and not seen[dir] then
+        seen[dir] = true
+        rels[#rels + 1] = dir
+      end
+    end
+  end
+  return rels
 end
 
 function M.parse_log(text, root_dir, root_file)
@@ -235,9 +306,16 @@ end
 function Compiler:_start(on_done)
   self._busy = true
   local gen = self._gen
-  local ok_prep, prep_err = pcall(M.prepare_dirs, self.proj)
-  if not ok_prep then return self:_fail_start(on_done, gen, prep_err) end
-  if gen ~= self._gen then return end
+  if self._mirror == nil then
+    local ok_prep, rels = pcall(M.prepare_dirs, self.proj)
+    if not ok_prep then return self:_fail_start(on_done, gen, rels) end
+    if gen ~= self._gen then return end
+    self._mirror = rels
+  else
+    local ok_prep, prep_err = pcall(M.prepare_dirs, self.proj, self._mirror)
+    if not ok_prep then return self:_fail_start(on_done, gen, prep_err) end
+    if gen ~= self._gen then return end
+  end
 
   local first = self._first
   self._first = false
@@ -273,6 +351,21 @@ function Compiler:_finish(out, on_done)
   local gen = self._gen
   local code = 1
   if out and out.code ~= nil then code = out.code end
+  if code ~= 0 and not self._aux_retried then
+    local rels = aux_outdir_rels(read_all(log_path(self.proj)) or "")
+    if #rels > 0 then
+      self._aux_retried = true
+      local out_dir = project.normalize(self.proj.out_dir)
+      for i = 1, #rels do
+        vim.fn.mkdir(out_dir .. "/" .. rels[i], "p")
+      end
+      if gen ~= self._gen then return end
+      -- One forced rebuild so the new directory is used. Do not report yet.
+      self._first = true
+      self:_start(on_done)
+      return
+    end
+  end
   local result = self:_result(code)
   local queued = self._queue
   self._queue = {}

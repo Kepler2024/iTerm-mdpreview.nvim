@@ -12,6 +12,8 @@ local saved_close_split
 local saved_system
 local saved_session_env
 local saved_log_error
+local saved_executable
+local latexmk_executable
 
 local compilers
 local servers
@@ -76,7 +78,9 @@ local function scratch_buf(path, ft)
   return buf
 end
 
-local function plugin_root() return vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":h:h") end
+local function plugin_root()
+  return vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
+end
 
 local function reset_fakes()
   compilers = {}
@@ -253,6 +257,12 @@ describe("tex backend", function()
     saved_system = vim.system
     saved_session_env = vim.env.ITERM_SESSION_ID
     saved_log_error = log.error
+    saved_executable = vim.fn.executable
+    latexmk_executable = 1
+    vim.fn.executable = function(name)
+      if name == "latexmk" then return latexmk_executable end
+      return saved_executable(name)
+    end
     vim.env.ITERM_SESSION_ID = nil
     iterm.open_split = function() return "pane-test" end
     iterm.close_split = function() end
@@ -271,6 +281,7 @@ describe("tex backend", function()
     iterm.open_split = saved_open_split
     iterm.close_split = saved_close_split
     log.error = saved_log_error
+    vim.fn.executable = saved_executable
     restore_loaded()
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
       if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf) ~= "" then
@@ -305,6 +316,7 @@ describe("tex backend", function()
       assert.are.equal(32, #servers[1].opts.token)
       assert.is_not_nil(servers[1].opts.token:match("^%x+$"))
       assert.is_truthy(servers[1].opts.static_root:match("/viewer$"))
+      assert.are.equal("/", servers[1].opts.static_root:sub(1, 1))
       assert.are.equal(plugin_root() .. "/viewer", servers[1].opts.static_root)
       assert.are.same({ { status = "compiling" } }, events_named(servers[1], "status"))
       assert.are.same({ version = 0, status = "compiling" }, servers[1].opts.get_hello())
@@ -471,6 +483,40 @@ describe("tex backend", function()
       tex.stop()
       assert.is_false(tex.is_active())
     end)
+
+    it("refuses to start when latexmk is not on PATH", function()
+      latexmk_executable = 0
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      project_files(dir)
+      local buf = scratch_buf(dir .. "/main.tex", "tex")
+      local errors = {}
+      log.error = function(msg) errors[#errors + 1] = msg end
+      assert.is_false(tex.start(buf, tex_opts(out), open_recorder(true)))
+      assert.is_false(tex.is_active())
+      assert.are.equal(0, #servers)
+      assert.are.equal(1, #errors)
+      assert.is_truthy(errors[1]:find("latexmk not found on PATH", 1, true))
+      assert.is_truthy(errors[1]:find(":checkhealth iterm-preview", 1, true))
+    end)
+
+    it("keeps an absolute static root after :cd", function()
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      project_files(dir)
+      local buf = scratch_buf(dir .. "/main.tex", "tex")
+      local cwd = vim.fn.getcwd()
+      local ok, err = pcall(function()
+        assert.is_true(tex.start(buf, tex_opts(out), open_recorder(true)))
+        local root = servers[1].opts.static_root
+        assert.are.equal("/", root:sub(1, 1))
+        vim.cmd("cd /tmp")
+        assert.is_true(tex.start(buf, tex_opts(out), open_recorder(true)))
+        assert.are.equal(root, servers[2].opts.static_root)
+      end)
+      vim.cmd("cd " .. vim.fn.fnameescape(cwd))
+      if not ok then error(err, 0) end
+    end)
   end)
 
   describe("project buffers", function()
@@ -486,6 +532,17 @@ describe("tex backend", function()
       assert.is_false(tex.should_close(chapter))
       vim.api.nvim_buf_delete(chapter, { force = true })
       assert.is_true(tex.should_close(buf))
+    end)
+
+    it("should_close is false when an unnamed scratch buffer is wiped", function()
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      project_files(dir)
+      local buf = scratch_buf(dir .. "/main.tex", "tex")
+      assert.is_true(tex.start(buf, tex_opts(out), open_recorder(true)))
+      vim.api.nvim_buf_delete(buf, { force = true })
+      local scratch = scratch_buf(nil)
+      assert.is_false(tex.should_close(scratch))
     end)
 
     it("compiles on BufWritePost under the project and ignores files outside it", function()
@@ -560,7 +617,11 @@ describe("tex backend", function()
 
     it("surfaces a compile error without touching the snapshot", function()
       started()
+      local warnings = {}
+      local saved_warn = log.warn
+      log.warn = function(msg) warnings[#warnings + 1] = msg end
       compilers[1]:finish(err_result("cannot start latexmk: ENOENT"))
+      assert.are.equal("1 error — :copen", warnings[1])
       local srv = servers[1]
       assert.is_nil(srv.opts.get_pdf_path())
       assert.are.same({
@@ -576,6 +637,19 @@ describe("tex backend", function()
       local qf = vim.fn.getqflist({ title = 0, items = 0 })
       assert.are.equal("iterm-preview: latexmk", qf.title)
       assert.are.equal("cannot start latexmk: ENOENT", qf.items[1].text)
+      local buf = vim.api.nvim_get_current_buf()
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "still broken" })
+      vim.cmd("write!")
+      compilers[1]:finish({
+        ok = false,
+        code = 1,
+        errors = {
+          { filename = "/tmp/main.tex", lnum = 1, text = "one", type = "E" },
+          { filename = "/tmp/main.tex", lnum = 2, text = "two", type = "E" },
+        },
+      })
+      log.warn = saved_warn
+      assert.are.equal("2 errors — :copen", warnings[2])
     end)
 
     it("keeps the last snapshot when a later compile fails", function()
@@ -735,6 +809,41 @@ describe("tex backend", function()
       assert.are.equal("SESSION-UUID", cmd[3])
       assert.are.equal(buf, vim.api.nvim_get_current_buf())
       assert.is_true(vim.bo[buf].modified)
+    end)
+
+    it("focuses iTerm when set_current_win raises", function()
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      project_files(dir)
+      local buf = scratch_buf(dir .. "/main.tex", "tex")
+      vim.api.nvim_set_current_buf(buf)
+      assert.is_true(tex.start(buf, tex_opts(out), open_recorder(true)))
+      compilers[1]:finish(ok_result())
+      local chapter = compilers[1].proj.dir .. "/chapters/a.tex"
+      local chapter_buf = scratch_buf(chapter, "tex")
+      vim.api.nvim_set_current_buf(chapter_buf)
+      fake_synctex.hit = { file = chapter, line = 1, col = 0 }
+      vim.env.ITERM_SESSION_ID = "w0t1p2:SESSION-UUID"
+      local cmd
+      vim.system = function(argv)
+        cmd = argv
+        return {
+          wait = function() return { code = 0, stdout = "focused\n", stderr = "" } end,
+        }
+      end
+      local saved_win = vim.api.nvim_set_current_win
+      vim.api.nvim_set_current_win = function() error("E11: Invalid in command-line window", 0) end
+      local warnings = {}
+      local saved_warn = log.warn
+      log.warn = function(msg) warnings[#warnings + 1] = msg end
+      local ok, err = pcall(function() servers[1].opts.on_inverse(1, 1, 1) end)
+      vim.api.nvim_set_current_win = saved_win
+      log.warn = saved_warn
+      assert.is_true(ok, tostring(err))
+      assert.are.equal(1, #warnings)
+      assert.is_truthy(warnings[1]:find("E11", 1, true))
+      assert.is_table(cmd)
+      assert.are.equal("SESSION-UUID", cmd[3])
     end)
   end)
 

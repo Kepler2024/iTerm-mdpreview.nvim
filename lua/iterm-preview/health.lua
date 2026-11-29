@@ -3,10 +3,10 @@ local M = {}
 local iterm = require("iterm-preview.iterm")
 local state = require("iterm-preview.state")
 
-local function plugin_root()
-  local source = debug.getinfo(1, "S").source:sub(2)
-  return vim.fn.fnamemodify(source, ":h:h:h")
-end
+-- Absolute at load time, so a later :cd does not move the viewer files.
+local PLUGIN_ROOT = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
+
+local function plugin_root() return PLUGIN_ROOT end
 
 local h = vim.health
 local start = h.start or h.report_start

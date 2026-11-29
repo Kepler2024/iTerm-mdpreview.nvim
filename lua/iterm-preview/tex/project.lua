@@ -3,7 +3,13 @@ local M = {}
 local SUBFILE_ERR = "this looks like a subfile; add `% !TEX root = main.tex`"
 local SAVE_ERR = "save the buffer before previewing"
 local ENGINES = { pdflatex = true, xelatex = true, lualatex = true }
-local XELATEX_PKGS = { fontspec = true, xeCJK = true }
+local XELATEX_PKGS = { fontspec = true, xeCJK = true, ctex = true }
+local CTEX_CLASSES = {
+  ctexart = true,
+  ctexrep = true,
+  ctexbook = true,
+  ctexbeamer = true,
+}
 
 -- Collapse "." / ".." and repeated slashes before ":p". fnamemodify(":p") leaves
 -- those segments in missing paths, and resolving ".." itself rewrites /var to
@@ -114,7 +120,23 @@ local function command_loads_xelatex(text, command)
   end
 end
 
-local function preamble_wants_xelatex(lines)
+local function documentclass_is_ctex(text)
+  local needle = "\\documentclass"
+  local i = 1
+  while true do
+    local _, finish = text:find(needle, i, true)
+    if not finish then return false end
+    local rest = text:sub(finish + 1)
+    local name = rest:match("^%s*%b[]%s*{([^}]*)}") or rest:match("^%s*{([^}]*)}")
+    if name then
+      name = name:match("^%s*([^,%s]+)")
+      if name and CTEX_CLASSES[name] then return true end
+    end
+    i = finish + 1
+  end
+end
+
+local function preamble_text(lines)
   local chunks = {}
   for _, line in ipairs(lines) do
     local code = strip_comment(line)
@@ -125,8 +147,14 @@ local function preamble_wants_xelatex(lines)
     end
     chunks[#chunks + 1] = code
   end
-  local text = table.concat(chunks, "\n")
-  return command_loads_xelatex(text, "usepackage") or command_loads_xelatex(text, "RequirePackage")
+  return table.concat(chunks, "\n")
+end
+
+local function preamble_wants_xelatex(lines)
+  local text = preamble_text(lines)
+  return command_loads_xelatex(text, "usepackage")
+    or command_loads_xelatex(text, "RequirePackage")
+    or documentclass_is_ctex(text)
 end
 
 local function has_latexmkrc(root)
@@ -150,8 +178,19 @@ function M.find_root(file)
     end
     root = M.normalize(joined)
     lines = read_lines(root)
+    if not lines then
+      local base = root:match("([^/]+)$") or ""
+      if not base:find(".", 1, true) then
+        local alt = root .. ".tex"
+        lines = read_lines(alt)
+        if lines then root = alt end
+      end
+    end
+    if not lines then
+      return nil, string.format("TeX root %s not found (from %% !TEX root in %s)", root, abs)
+    end
   end
-  if not lines or not has_documentclass(lines) then return nil, SUBFILE_ERR end
+  if not has_documentclass(lines) then return nil, SUBFILE_ERR end
   return root
 end
 

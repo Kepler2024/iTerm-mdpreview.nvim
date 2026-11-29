@@ -17,10 +17,10 @@ local session
 local begin_compile
 local on_inverse
 
-local function plugin_root()
-  local source = debug.getinfo(1, "S").source:sub(2)
-  return vim.fn.fnamemodify(source, ":h:h:h:h")
-end
+-- Absolute at load time, so a later :cd does not move the viewer files.
+local PLUGIN_ROOT = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h:h")
+
+local function plugin_root() return PLUGIN_ROOT end
 
 local function random_token()
   local fd, err = io.open("/dev/urandom", "rb")
@@ -162,7 +162,8 @@ local function on_result(s, result)
   s.status = "error"
   s.message = message
   set_qf(s, errors)
-  log.warn(string.format("%d errors — :copen", #errors))
+  local nerr = #errors
+  log.warn(string.format("%d %s — :copen", nerr, nerr == 1 and "error" or "errors"))
   s.server:broadcast("status", { status = "error", message = message })
 end
 
@@ -244,10 +245,12 @@ local function focus_after_jump(s)
 end
 
 local function jump_to(s, hit)
-  local shown, err = show_hit(s, hit.file)
-  if shown then
+  local ok, err = pcall(function()
+    local shown, show_err = show_hit(s, hit.file)
+    if not shown then error(show_err or "edit failed", 0) end
     place_cursor(hit)
-  else
+  end)
+  if not ok then
     local detail = tostring(err):gsub("[%c]+", " ")
     log.warn("could not open " .. hit.file .. ": " .. detail)
   end
@@ -328,6 +331,9 @@ end
 function M.should_close(wiped_buf)
   local s = session
   if not s then return false end
+  -- Wiping an unrelated buffer must not close the preview, even when no
+  -- project buffer is loaded.
+  if not buffer_in_project(s, wiped_buf) then return false end
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if buf ~= wiped_buf and buffer_in_project(s, buf) then return false end
   end
@@ -357,6 +363,10 @@ end
 
 function M.start(buf, opts, open_url)
   opts = opts or {}
+  if vim.fn.executable("latexmk") ~= 1 then
+    log.error("latexmk not found on PATH — install MacTeX or see :checkhealth iterm-preview")
+    return false
+  end
   local tex_opts = opts.tex or {}
   local name = vim.api.nvim_buf_get_name(buf)
   local proj, err = project.resolve(name, tex_opts)
@@ -367,14 +377,11 @@ function M.start(buf, opts, open_url)
   -- Port 0 can host the new listener before the old one is released, so a
   -- failed restart keeps the running preview. A fixed port cannot: the old
   -- socket is still bound, and listen fails with EADDRINUSE. Release that
-  -- session (tex.stop does not close the pane) before binding. The close is
-  -- async, so run the loop once or the port is still taken.
+  -- session (tex.stop does not close the pane) before binding. libuv closes
+  -- the fd inside uv_close, so the same port can be bound again immediately.
   local port = tex_opts.port
   if port == nil then port = 0 end
-  if port ~= 0 and session then
-    M.stop()
-    vim.uv.run("nowait")
-  end
+  if port ~= 0 and session then M.stop() end
   local previous = session
   local s = {
     buf = buf,

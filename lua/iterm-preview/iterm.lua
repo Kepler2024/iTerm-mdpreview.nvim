@@ -2,10 +2,10 @@ local M = {}
 
 local log = require("iterm-preview.log")
 
-local function plugin_root()
-  local source = debug.getinfo(1, "S").source:sub(2)
-  return vim.fn.fnamemodify(source, ":h:h:h")
-end
+-- Absolute at load time, so a later :cd does not move the AppleScript.
+local PLUGIN_ROOT = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
+
+local function plugin_root() return PLUGIN_ROOT end
 
 local function script_path(name) return plugin_root() .. "/scripts/" .. name end
 

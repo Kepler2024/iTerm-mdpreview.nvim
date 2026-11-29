@@ -117,10 +117,10 @@ end
 
 local function has_tool(name) return vim.fn.executable(name) == 1 end
 
-local function require_tools()
-  if not has_tool("latexmk") then pending("latexmk not installed") end
-  if not has_tool("synctex") then pending("synctex not installed") end
-end
+-- plenary pending() only prints. Registering with `it` and then calling
+-- pending() lets the body keep running. Skip the body entirely when TeX is absent.
+local HAS_TEX = has_tool("latexmk") and has_tool("synctex")
+local register = HAS_TEX and it or pending
 
 -- Wide ps so a long `-outdir=` is not truncated. This sandbox returns EPERM
 -- for ps; pgrep -f still matches the full command line.
@@ -236,8 +236,7 @@ describe("tex e2e", function()
     vim.wait(50, function() return false end)
   end)
 
-  it("compiles a spaced project, serves the snapshot, and syncs both ways", function()
-    require_tools()
+  register("compiles a spaced project, serves the snapshot, and syncs both ways", function()
     local parent = make_parent()
     local dir = parent .. "/论文 草稿"
     local out = project.normalize(parent .. "/out dir")
@@ -311,8 +310,7 @@ describe("tex e2e", function()
     )
   end)
 
-  it("stop during compile leaves no process using out_dir and logs no error", function()
-    require_tools()
+  register("stop during compile leaves no process using out_dir and logs no error", function()
     local parent = make_parent()
     local dir = parent .. "/论文 草稿"
     local out = project.normalize(parent .. "/out dir")

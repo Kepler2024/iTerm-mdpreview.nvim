@@ -188,6 +188,83 @@ describe("tex compile", function()
       assert.are.equal(0, vim.fn.isdirectory(proj.out_dir .. "/build"))
       assert.are.equal(1, vim.fn.isdirectory(proj.view_dir))
     end)
+
+    it("does not mirror Library or a bundle directory", function()
+      local src = make_dir("bundles")
+      write_file(src .. "/main.tex", "\\documentclass{article}\n")
+      write_file(src .. "/chapters/a.tex", "% chapter\n")
+      write_file(src .. "/Library/a.tex", "% library\n")
+      write_file(src .. "/Foo.app/a.tex", "% app\n")
+      local proj = assert(project.resolve(src .. "/main.tex", {
+        engine = "pdflatex",
+        out_dir = project.normalize(src .. "-out"),
+      }))
+      compile.prepare_dirs(proj)
+      assert.are.equal(1, vim.fn.isdirectory(proj.out_dir .. "/chapters"))
+      assert.are.equal(0, vim.fn.isdirectory(proj.out_dir .. "/Library"))
+      assert.are.equal(0, vim.fn.isdirectory(proj.out_dir .. "/Foo.app"))
+    end)
+
+    it("treats a scandir type of unknown as a directory when fs_stat says so", function()
+      local src = make_dir("unknown-type")
+      write_file(src .. "/main.tex", "\\documentclass{article}\n")
+      write_file(src .. "/chapters/a.tex", "% chapter\n")
+      local saved_next = vim.uv.fs_scandir_next
+      vim.uv.fs_scandir_next = function(handle)
+        local name, typ = saved_next(handle)
+        if name == "chapters" then return name, "unknown" end
+        return name, typ
+      end
+      local proj = assert(project.resolve(src .. "/main.tex", {
+        engine = "pdflatex",
+        out_dir = project.normalize(src .. "-out"),
+      }))
+      local ok, err = pcall(compile.prepare_dirs, proj)
+      vim.uv.fs_scandir_next = saved_next
+      assert.is_true(ok, tostring(err))
+      assert.are.equal(1, vim.fn.isdirectory(proj.out_dir .. "/chapters"))
+    end)
+
+    it("does not walk when the project directory is home or /", function()
+      local src = make_dir("fake-home")
+      write_file(src .. "/main.tex", "\\documentclass{article}\n")
+      write_file(src .. "/chapters/a.tex", "% chapter\n")
+      local proj = assert(project.resolve(src .. "/main.tex", {
+        engine = "pdflatex",
+        out_dir = project.normalize(src .. "-out"),
+      }))
+      local scans = 0
+      local saved_scan = vim.uv.fs_scandir
+      local saved_home = vim.uv.os_homedir
+      vim.uv.fs_scandir = function(path)
+        scans = scans + 1
+        return saved_scan(path)
+      end
+      vim.uv.os_homedir = function() return proj.dir end
+      local ok, err = pcall(compile.prepare_dirs, proj)
+      vim.uv.fs_scandir = saved_scan
+      vim.uv.os_homedir = saved_home
+      assert.is_true(ok, tostring(err))
+      assert.are.equal(0, scans)
+      assert.are.equal(0, vim.fn.isdirectory(proj.out_dir .. "/chapters"))
+      assert.are.equal(1, vim.fn.isdirectory(proj.out_dir))
+      assert.are.equal(1, vim.fn.isdirectory(proj.view_dir))
+
+      scans = 0
+      vim.uv.fs_scandir = function(path)
+        scans = scans + 1
+        return saved_scan(path)
+      end
+      local root_proj = {
+        dir = "/",
+        out_dir = proj.out_dir .. "-root",
+        view_dir = proj.out_dir .. "-root/view",
+      }
+      ok, err = pcall(compile.prepare_dirs, root_proj)
+      vim.uv.fs_scandir = saved_scan
+      assert.is_true(ok, tostring(err))
+      assert.are.equal(0, scans)
+    end)
   end)
 
   describe("parse_log", function()
@@ -474,25 +551,116 @@ describe("tex compile", function()
 
     it("returns log errors and leaves the snapshot untouched on failure", function()
       local proj = resolved_proj("fail")
-      local on_exit
-      local function runner(_, _, cb)
-        on_exit = cb
+      local calls = {}
+      local function runner(cmd, _, cb)
+        calls[#calls + 1] = { cmd = cmd, on_exit = cb }
         return { kill = function() end }
       end
       local compiler = compile.new(proj, {}, runner)
       local result
       compiler:run(function(got) result = got end)
       local log_path = proj.out_dir .. "/" .. proj.jobname .. ".log"
-      write_file(log_path, read_file(fixture_dir .. "/include_error.log"))
-      on_exit(exit_result(12))
+      write_file(
+        log_path,
+        "./main.tex:5: I can't write on file `chapters/a.aux'.\n"
+          .. "./main.tex:9: I can't write on file `deep/nested/b.aux'.\n"
+      )
+      calls[1].on_exit(exit_result(12))
       assert.is_nil(result)
+      assert.are.equal(2, #calls)
+      assert.is_true(vim.tbl_contains(calls[2].cmd, "-g"))
+      assert.are.equal(1, vim.fn.isdirectory(proj.out_dir .. "/chapters"))
+      assert.are.equal(1, vim.fn.isdirectory(proj.out_dir .. "/deep/nested"))
+      calls[2].on_exit(exit_result(12))
       assert.is_true(vim.wait(2000, function() return result ~= nil end))
+      assert.are.equal(2, #calls)
       assert.is_false(result.ok)
       assert.are.equal(12, result.code)
       assert.are.equal("I can't write on file `chapters/a.aux'.", result.errors[1].text)
       assert.are.equal(proj.root, result.errors[1].filename)
       assert.are.equal(0, vim.fn.filereadable(proj.view_pdf))
       assert.are.equal(0, vim.fn.filereadable(proj.view_synctex))
+    end)
+
+    it("does not walk a home project and retries an aux write once", function()
+      local src = make_dir("home-retry")
+      write_file(src .. "/main.tex", "\\documentclass{article}\n")
+      write_file(src .. "/chapters/a.tex", "% chapter\n")
+      local out = project.normalize(src .. "-out")
+      local proj =
+        assert(project.resolve(src .. "/main.tex", { engine = "pdflatex", out_dir = out }))
+      local scans = 0
+      local saved_scan = vim.uv.fs_scandir
+      local saved_home = vim.uv.os_homedir
+      vim.uv.fs_scandir = function(path)
+        scans = scans + 1
+        return saved_scan(path)
+      end
+      vim.uv.os_homedir = function() return proj.dir end
+      local calls = {}
+      local function runner(cmd, _, cb)
+        calls[#calls + 1] = { cmd = cmd, on_exit = cb }
+        return { kill = function() end }
+      end
+      local compiler = compile.new(proj, {}, runner)
+      local result
+      local ok, err = pcall(function()
+        compiler:run(function(got) result = got end)
+        assert.are.equal(0, scans)
+        assert.are.equal(0, vim.fn.isdirectory(proj.out_dir .. "/chapters"))
+        write_file(proj.out_dir .. "/main.log", "I can't write on file `chapters/a.aux'.\n")
+        calls[1].on_exit(exit_result(1))
+        assert.are.equal(1, vim.fn.isdirectory(proj.out_dir .. "/chapters"))
+        assert.are.equal(2, #calls)
+        assert.is_true(vim.tbl_contains(calls[2].cmd, "-g"))
+        assert.are.equal(0, scans)
+        calls[2].on_exit(exit_result(1))
+        assert.is_true(vim.wait(2000, function() return result ~= nil end))
+        assert.are.equal(2, #calls)
+        assert.is_false(result.ok)
+      end)
+      vim.uv.fs_scandir = saved_scan
+      vim.uv.os_homedir = saved_home
+      if not ok then error(err, 0) end
+    end)
+
+    it("reuses the mirror from the first run until the next compiler", function()
+      local src = make_dir("mirror-once")
+      write_file(src .. "/main.tex", "\\documentclass{article}\n")
+      write_file(src .. "/chapters/a.tex", "% chapter\n")
+      local out = project.normalize(src .. "-out")
+      local proj =
+        assert(project.resolve(src .. "/main.tex", { engine = "pdflatex", out_dir = out }))
+      local scans = 0
+      local saved_scan = vim.uv.fs_scandir
+      vim.uv.fs_scandir = function(path)
+        scans = scans + 1
+        return saved_scan(path)
+      end
+      local exits = {}
+      local function runner(_, _, cb)
+        exits[#exits + 1] = cb
+        return { kill = function() end }
+      end
+      local compiler = compile.new(proj, {}, runner)
+      local ok, err = pcall(function()
+        compiler:run(function() end)
+        local after_first = scans
+        assert.is_true(after_first > 0)
+        assert.are.equal(1, vim.fn.isdirectory(proj.out_dir .. "/chapters"))
+        write_file(proj.out_dir .. "/main.log", "no aux path here\n")
+        exits[1](exit_result(1))
+        write_file(src .. "/newchap/b.tex", "% added later\n")
+        compiler:run(function() end)
+        assert.are.equal(after_first, scans)
+        assert.are.equal(0, vim.fn.isdirectory(proj.out_dir .. "/newchap"))
+        local fresh = compile.new(proj, {}, runner)
+        fresh:run(function() end)
+        assert.is_true(scans > after_first)
+        assert.are.equal(1, vim.fn.isdirectory(proj.out_dir .. "/newchap"))
+      end)
+      vim.uv.fs_scandir = saved_scan
+      if not ok then error(err, 0) end
     end)
 
     it("reports the exit code when a failed log has no parsed errors", function()

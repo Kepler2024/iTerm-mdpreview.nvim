@@ -72,6 +72,28 @@ describe("tex project", function()
       assert.is_not_nil(err:find("% !TEX root", 1, true))
     end)
 
+    it("appends .tex when the magic root has no extension", function()
+      local dir = make_dir("root-no-ext")
+      write_file(dir .. "/main.tex", "\\documentclass{article}\n")
+      local chapter = dir .. "/chapters/a.tex"
+      write_file(chapter, "% !TEX root = ../main\n")
+      local root, err = project.find_root(chapter)
+      assert.is_nil(err)
+      assert.are.equal(dir .. "/main.tex", root)
+    end)
+
+    it("names a missing magic root instead of asking for one", function()
+      local dir = make_dir("root-missing")
+      local chapter = dir .. "/chapters/a.tex"
+      write_file(chapter, "% !TEX root = ../missing.tex\n")
+      local root, err = project.find_root(chapter)
+      assert.is_nil(root)
+      assert.is_truthy(err:find("TeX root ", 1, true))
+      assert.is_truthy(err:find("missing.tex", 1, true))
+      assert.is_truthy(err:find(chapter, 1, true))
+      assert.is_nil(err:find("add `% !TEX root", 1, true))
+    end)
+
     it("ignores a root magic comment past the first 20 lines", function()
       local dir = make_dir("late-magic")
       local lines = { "\\documentclass{article}" }
@@ -174,6 +196,54 @@ describe("tex project", function()
         "\\documentclass{article}\n\\begin{document}\n\\usepackage{fontspec}\n\\end{document}\n"
       )
       assert.are.equal("pdflatex", project.detect_engine(root, "auto"))
+    end)
+
+    it("selects xelatex for a ctex class or package", function()
+      assert.are.equal(
+        "xelatex",
+        project.detect_engine(fixture("ctexart", "\\documentclass{ctexart}\n"), "auto")
+      )
+      assert.are.equal(
+        "xelatex",
+        project.detect_engine(
+          fixture("ctexbook", "\\documentclass[UTF8,a4paper]{ctexbook}\n"),
+          "auto"
+        )
+      )
+      assert.are.equal(
+        "xelatex",
+        project.detect_engine(fixture("ctexrep", "\\documentclass{ctexrep}\n"), "auto")
+      )
+      assert.are.equal(
+        "xelatex",
+        project.detect_engine(fixture("ctexbeamer", "\\documentclass{ctexbeamer}\n"), "auto")
+      )
+      assert.are.equal(
+        "xelatex",
+        project.detect_engine(fixture("ctex-pkg", "\\usepackage{ctex}\n"), "auto")
+      )
+      assert.are.equal(
+        "xelatex",
+        project.detect_engine(fixture("ctex-list", "\\usepackage{amsmath,ctex,geometry}\n"), "auto")
+      )
+    end)
+
+    it("lets magic, latexmkrc, and a configured engine win over ctex", function()
+      assert.are.equal(
+        "pdflatex",
+        project.detect_engine(
+          fixture("ctex-magic", "% !TEX program = pdflatex\n\\documentclass{ctexart}\n"),
+          "auto"
+        )
+      )
+      assert.are.equal(
+        "rc",
+        project.detect_engine(fixture("ctex-rc", "\\documentclass{ctexart}\n", "# rc\n"), "auto")
+      )
+      assert.are.equal(
+        "lualatex",
+        project.detect_engine(fixture("ctex-cfg", "\\documentclass{ctexart}\n"), "lualatex")
+      )
     end)
 
     it("ignores a program magic comment past the first 20 lines", function()
