@@ -55,7 +55,8 @@ A global fallback override is kept too, for the rare case where `:MarkdownPrevie
     a clear error pointing at System Settings
 [ ] :ItermPreview in main.tex (xelatex + xeCJK, path with a space and CJK)
     → pane shows the PDF, focus stays in Neovim, no build files in the source dir
-[ ] :w after an edit → pane reloads and stays on the same page
+[ ] :w after an edit → pane reloads without a flash and follows the cursor;
+    with tex.forward_sync = false it stays on the same page
 [ ] :w with an undefined macro → red banner, quickfix "iterm-preview: latexmk"
     points at the line, the previous PDF stays; a user's own quickfix list survives
 [ ] Fix the error and :w → banner clears, our quickfix list is emptied

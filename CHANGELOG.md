@@ -8,13 +8,14 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 - **TeX preview.** `:ItermPreview` in a `tex`/`plaintex` buffer compiles the document with
   `latexmk` and shows the PDF in the same iTerm split as markdown, rendered by a bundled PDF.js
   6.4.299 (offline; no extra iTerm setup).
-  - Every `:w` of a file in the document recompiles; the pane reloads and keeps your page.
+  - Every `:w` of a file in the document recompiles; the pane reloads in place and follows the
+    cursor (or keeps your page with `tex.forward_sync = false`).
   - Compile errors go to a quickfix list of their own (`iterm-preview: latexmk`); the last good PDF
     stays visible with an error banner.
   - SyncTeX both ways: the cursor scrolls the PDF, and a double-click in the PDF moves the cursor and
     returns keyboard focus to Neovim.
   - Multi-file documents via `% !TEX root = main.tex`; engine auto-detection via `% !TEX program`,
-    `latexmkrc`, or `fontspec`/`xeCJK` in the preamble (→ XeLaTeX).
+    `latexmkrc`, or `fontspec`/`xeCJK`/`ctex` (or a `ctex*` class) in the preamble (→ XeLaTeX).
   - Build files live in `stdpath("cache")/iterm-preview/tex/`, never next to the sources.
   - New `tex = { … }` config block and a TeX section in `:checkhealth iterm-preview`.
 - `:ItermPreview` / `:ItermPreviewStop` pick the backend by filetype. `:ItermMdPreview` /

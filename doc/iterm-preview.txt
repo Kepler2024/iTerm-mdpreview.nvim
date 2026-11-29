@@ -86,6 +86,7 @@ Default options:
 `profile`           iTerm Browser-type profile name (default: "Browser")
 `bridge_html`       meta-refresh HTML path; must match profile's Custom URL
 `custom_script`     function(url) -> AppleScript string; overrides bundled script
+`tex.enabled`       set to false to disable the TeX backend entirely
 `tex.filetypes`     filetypes that use the TeX backend
 `tex.engine`        auto | pdflatex | xelatex | lualatex (|iterm-preview-tex-engine|)
 `tex.latexmk_args`  extra arguments appended to the latexmk command
@@ -104,8 +105,9 @@ Primary commands:
   *:ItermMdPreviewStop*  Alias of :ItermPreviewStop
 
 Aliases (mkdp's own commands, transparently rerouted / overridden):
-  *:MarkdownPreview*     Same as :ItermMdPreview
-  *:MarkdownPreviewStop* Same as :ItermMdPreviewStop
+  *:MarkdownPreview*     mkdp's command; its browser hand-off is rerouted into
+                         the split (markdown buffers only)
+  *:MarkdownPreviewStop* Overridden to close the split and stop the server
 
 ==============================================================================
 6. HEALTH                                              *iterm-preview-health*
@@ -159,8 +161,9 @@ Two invariants the codebase depends on:
 MacTeX (`latexmk`, `synctex` on PATH). No extra iTerm setup.
 
 Refresh       Every |:w| of a `.tex`, `.bib`, `.sty` or `.cls` file under the
-              main file's folder recompiles; the pane reloads and keeps the
-              page you were reading. One build runs at a time; a save during
+              main file's folder recompiles; the pane reloads in place and
+              then follows the cursor (with `tex.forward_sync = false` it
+              keeps your page). One build runs at a time; a save during
               a build queues one rebuild.
 Errors        Collected in a quickfix list of their own, titled
               "iterm-preview: latexmk" (|:copen|). Other lists are untouched.
@@ -178,7 +181,8 @@ Engine                                             *iterm-preview-tex-engine*
   With `tex.engine = "auto"` the first match wins:
     1. `% !TEX program = xelatex|lualatex|pdflatex` in the main file
     2. a `latexmkrc` / `.latexmkrc` in its folder (no engine flag is passed)
-    3. `\usepackage{fontspec}` or `{xeCJK}` in the preamble -> xelatex
+    3. `fontspec`, `xeCJK` or `ctex` packages, or a `ctexart`/`ctexrep`/
+       `ctexbook`/`ctexbeamer` class -> xelatex
     4. pdflatex
 
 Build files go to `stdpath("cache")/iterm-preview/tex/<hash>/`, never into

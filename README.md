@@ -181,16 +181,17 @@ lossy TeX→HTML conversion. You see exactly the PDF `latexmk` produces.
 
 | | |
 |---|---|
-| **Refresh** | Every `:w` of a file in the document (`.tex`, `.bib`, `.sty`, `.cls` under the main file's folder) recompiles. The pane reloads and stays on the page you were reading. |
+| **Refresh** | Every `:w` of a file in the document (`.tex`, `.bib`, `.sty`, `.cls` under the main file's folder) recompiles. The pane reloads in place and then follows your cursor (with `tex.forward_sync = false` it keeps the page you were reading). |
 | **Errors** | Go to their own quickfix list (`:copen`), titled `iterm-preview: latexmk`. Your other quickfix lists are left alone. The last good PDF stays on screen with a red banner until the next successful build. |
 | **Cursor → PDF** | Moving the cursor scrolls the PDF to the matching spot (SyncTeX). |
 | **PDF → cursor** | Double-click in the PDF: Neovim jumps to that source line and the keyboard goes back to Neovim. |
 | **Multi-file** | Put `% !TEX root = main.tex` in the first 20 lines of each chapter. Closing one chapter's buffer keeps the preview; it ends when the last buffer of the document is closed. |
-| **Engine** | `% !TEX program = xelatex` (or `lualatex`, `pdflatex`) in the main file wins; otherwise a `latexmkrc` in the folder is respected; otherwise `fontspec`/`xeCJK` in the preamble selects XeLaTeX; otherwise pdfLaTeX. |
+| **Engine** | `% !TEX program = xelatex` (or `lualatex`, `pdflatex`) in the main file wins; otherwise a `latexmkrc` in the folder is respected; otherwise `fontspec`, `xeCJK`, `ctex` or a `ctexart`/`ctexbook`/… class selects XeLaTeX; otherwise pdfLaTeX. |
 | **Build files** | Go to Neovim's cache dir (`stdpath("cache")/iterm-preview/tex/…`), never next to your sources. |
 
 Compiling takes a second or more, so TeX refreshes on save rather than while you type. It needs
-[MacTeX](https://tug.org/mactex/) (`latexmk` and `synctex` on `PATH`); the viewer is a bundled copy
+[MacTeX](https://tug.org/mactex/) (`latexmk` and `synctex` on `PATH`; without them `:ItermPreview` says so
+and markdown keeps working); the viewer is a bundled copy
 of [PDF.js](https://mozilla.github.io/pdf.js/) and works offline. No extra iTerm setup: it uses the
 same Browser profile as markdown.
 
