@@ -118,26 +118,28 @@ local fake_compile = {
   end,
 }
 
-local fake_server = {
-  start = function(opts)
-    local srv = {
-      opts = opts,
-      url = string.format("http://127.0.0.1:9876/%s/", opts.token),
-      stopped = false,
-      events = {},
-    }
-    function srv:broadcast(event, data)
-      self.events[#self.events + 1] = { event = event, data = data }
-      if event == "bye" then order[#order + 1] = { kind = "bye", url = self.url } end
-    end
-    function srv:stop()
-      self.stopped = true
-      order[#order + 1] = { kind = "stop", url = self.url }
-    end
-    servers[#servers + 1] = srv
-    return srv
-  end,
-}
+local fake_server = { fail = false }
+
+-- Assigned after the local exists. The table constructor would see a global.
+function fake_server.start(opts)
+  if fake_server.fail then return nil, "bind failed" end
+  local srv = {
+    opts = opts,
+    url = string.format("http://127.0.0.1:9876/%s/", opts.token),
+    stopped = false,
+    events = {},
+  }
+  function srv:broadcast(event, data)
+    self.events[#self.events + 1] = { event = event, data = data }
+    if event == "bye" then order[#order + 1] = { kind = "bye", url = self.url } end
+  end
+  function srv:stop()
+    self.stopped = true
+    order[#order + 1] = { kind = "stop", url = self.url }
+  end
+  servers[#servers + 1] = srv
+  return srv
+end
 
 local fake_synctex = {
   hit = nil,
@@ -244,6 +246,7 @@ describe("tex backend", function()
     vim.o.confirm = false
     reset_fakes()
     fake_synctex.hit = nil
+    fake_server.fail = false
     saved_loaded = snapshot_loaded()
     saved_open_split = iterm.open_split
     saved_close_split = iterm.close_split
@@ -328,6 +331,41 @@ describe("tex backend", function()
       assert.is_false(ok_group)
     end)
 
+    it("keeps the running preview when the replacement has no root", function()
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      project_files(dir)
+      local buf = scratch_buf(dir .. "/main.tex", "tex")
+      local opts = tex_opts(out)
+      assert.is_true(tex.start(buf, opts, open_recorder(true)))
+      local chapter = dir .. "/chapters/noroot.tex"
+      write_file(chapter, "\\section{A}\n")
+      local sub = scratch_buf(chapter, "tex")
+      assert.is_false(tex.start(sub, opts, open_recorder(true)))
+      assert.is_false(servers[1].stopped)
+      assert.is_false(compilers[1].cancelled)
+      assert.is_true(tex.is_active())
+      assert.are.equal(servers[1].url, tex.info().url)
+      assert.are.equal(1, #servers)
+    end)
+
+    it("keeps the running preview when the new server cannot start", function()
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      project_files(dir)
+      local buf = scratch_buf(dir .. "/main.tex", "tex")
+      local opts = tex_opts(out)
+      assert.is_true(tex.start(buf, opts, open_recorder(true)))
+      fake_server.fail = true
+      assert.is_false(tex.start(buf, opts, open_recorder(true)))
+      fake_server.fail = false
+      assert.is_false(servers[1].stopped)
+      assert.is_false(compilers[1].cancelled)
+      assert.is_true(compilers[2].cancelled)
+      assert.is_true(tex.is_active())
+      assert.are.equal(servers[1].url, tex.info().url)
+    end)
+
     it("stops the first session before opening the second", function()
       local dir = make_dir("proj")
       local out = make_dir("out")
@@ -368,6 +406,20 @@ describe("tex backend", function()
       assert.is_false(ok_group)
     end)
 
+    it("VimLeavePre stops the session so a detached latexmk does not survive", function()
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      project_files(dir)
+      local buf = scratch_buf(dir .. "/main.tex", "tex")
+      assert.is_true(tex.start(buf, tex_opts(out), open_recorder(true)))
+      local cmds = vim.api.nvim_get_autocmds({ group = "ItermPreviewTex", event = "VimLeavePre" })
+      assert.are.equal(1, #cmds)
+      vim.api.nvim_exec_autocmds("VimLeavePre", { group = "ItermPreviewTex" })
+      assert.is_false(tex.is_active())
+      assert.is_true(compilers[1].cancelled)
+      assert.is_true(servers[1].stopped)
+    end)
+
     it("stop twice is safe when nothing is running", function()
       tex.stop()
       tex.stop()
@@ -383,7 +435,7 @@ describe("tex backend", function()
       local buf = scratch_buf(dir .. "/main.tex", "tex")
       assert.is_true(tex.start(buf, tex_opts(out), open_recorder(true)))
       local proj = compilers[1].proj
-      local chapter = scratch_buf(proj.dir .. "/chapters/a.tex", "tex")
+      local chapter = scratch_buf(proj.dir .. "/chapters/a.tex")
       assert.is_false(tex.should_close(buf))
       assert.is_false(tex.should_close(chapter))
       vim.api.nvim_buf_delete(chapter, { force = true })
@@ -399,7 +451,7 @@ describe("tex backend", function()
       assert.is_true(tex.start(buf, tex_opts(out), open_recorder(true)))
       local after_start = run_count
       local proj = compilers[1].proj
-      local chapter = scratch_buf(proj.dir .. "/chapters/a.tex", "tex")
+      local chapter = scratch_buf(proj.dir .. "/chapters/a.tex")
       vim.api.nvim_set_current_buf(chapter)
       vim.api.nvim_buf_set_lines(chapter, 0, -1, false, { "rewritten" })
       vim.cmd("write!")
@@ -546,6 +598,80 @@ describe("tex backend", function()
       assert.is_truthy(cmd[2]:find("focus_session.applescript", 1, true))
       assert.are.equal("SESSION-UUID", cmd[3])
       assert.are.equal("iTerm", cmd[4])
+    end)
+
+    it("keeps the user's quickfix list and clears only the latexmk list", function()
+      vim.fn.setqflist({}, "f")
+      vim.fn.setqflist({}, "r", {
+        title = "mine",
+        items = { { filename = "keep.txt", lnum = 2, text = "keep me", type = "E" } },
+      })
+      local mine_id = vim.fn.getqflist({ id = 0 }).id
+      started()
+      compilers[1]:finish(err_result("undefined control sequence"))
+
+      local function find_title(title)
+        local n = vim.fn.getqflist({ nr = "$" }).nr
+        for i = 1, n do
+          local info = vim.fn.getqflist({ nr = i, id = 0, title = 0, items = 0 })
+          if info.title == title then return info end
+        end
+        return nil
+      end
+
+      local mine = vim.fn.getqflist({ id = mine_id, title = 0, items = 0 })
+      assert.are.equal("mine", mine.title)
+      assert.are.equal("keep me", mine.items[1].text)
+      local ours = find_title("iterm-preview: latexmk")
+      assert.is_table(ours)
+      assert.are_not.equal(mine_id, ours.id)
+      assert.are.equal("undefined control sequence", ours.items[1].text)
+
+      local buf = vim.api.nvim_get_current_buf()
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "fixed" })
+      vim.cmd("write!")
+      compilers[1]:finish(ok_result())
+
+      mine = vim.fn.getqflist({ id = mine_id, title = 0, items = 0 })
+      assert.are.equal("mine", mine.title)
+      assert.are.equal("keep me", mine.items[1].text)
+      ours = find_title("iterm-preview: latexmk")
+      assert.is_table(ours)
+      assert.are.equal(0, #ours.items)
+    end)
+
+    it("warns and still focuses when a modified buffer cannot be abandoned", function()
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      project_files(dir)
+      local buf = scratch_buf(dir .. "/main.tex", "tex")
+      vim.api.nvim_set_current_buf(buf)
+      assert.is_true(tex.start(buf, tex_opts(out), open_recorder(true)))
+      compilers[1]:finish(ok_result())
+      vim.bo[buf].modified = true
+      vim.o.hidden = false
+      local other = compilers[1].proj.dir .. "/chapters/b.tex"
+      write_file(other, "not loaded\n")
+      fake_synctex.hit = { file = other, line = 1, col = 0 }
+      vim.env.ITERM_SESSION_ID = "w0t1p2:SESSION-UUID"
+      local cmd
+      vim.system = function(argv)
+        cmd = argv
+        return {
+          wait = function() return { code = 0, stdout = "focused\n", stderr = "" } end,
+        }
+      end
+      local warnings = {}
+      local saved_warn = log.warn
+      log.warn = function(msg) warnings[#warnings + 1] = msg end
+      local ok, err = pcall(function() servers[1].opts.on_inverse(1, 1, 1) end)
+      log.warn = saved_warn
+      assert.is_true(ok, tostring(err))
+      assert.are.equal(1, #warnings)
+      assert.is_table(cmd)
+      assert.are.equal("SESSION-UUID", cmd[3])
+      assert.are.equal(buf, vim.api.nvim_get_current_buf())
+      assert.is_true(vim.bo[buf].modified)
     end)
   end)
 
@@ -711,6 +837,38 @@ describe("tex backend", function()
       main.preview()
       assert.are.equal(0, #compilers)
       assert.is_truthy(messages[1]:find("not a preview%-able buffer", 1))
+      assert.is_truthy(messages[1]:find("markdown", 1, true))
+      assert.is_truthy(messages[1]:find("TeX", 1, true))
+    end)
+
+    it("previews a detected plaintex chapter and stays up after main is wiped", function()
+      local dir = make_dir("proj")
+      local out = make_dir("out")
+      write_file(
+        dir .. "/main.tex",
+        "\\documentclass{article}\n\\begin{document}\n\\include{chapters/a}\n\\end{document}\n"
+      )
+      local chapter_path = dir .. "/chapters/a.tex"
+      write_file(chapter_path, "% !TEX root = ../main.tex\n\\section{A}\n")
+      main.setup({ tex = { out_dir = out, engine = "pdflatex" } })
+      assert.are.same({ "tex", "plaintex" }, main.get_opts().tex.filetypes)
+
+      vim.cmd("edit " .. vim.fn.fnameescape(chapter_path))
+      local chapter = track_buf(vim.api.nvim_get_current_buf())
+      vim.cmd("filetype detect")
+      assert.are.equal("plaintex", vim.bo[chapter].filetype)
+      main.preview()
+      assert.is_true(tex.is_active())
+      assert.are.equal(1, #compilers)
+      assert.are.equal("tex", state.backend)
+
+      vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/main.tex"))
+      local main_buf = track_buf(vim.api.nvim_get_current_buf())
+      assert.is_false(tex.should_close(main_buf))
+      vim.api.nvim_buf_delete(main_buf, { force = true })
+      assert.is_true(tex.is_active())
+      assert.is_true(state.has_session())
+      assert.is_false(tex.should_close(main_buf))
     end)
   end)
 

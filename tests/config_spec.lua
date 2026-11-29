@@ -45,7 +45,7 @@ describe("config.merge", function()
   it("keeps tex.filetypes when engine is overridden", function()
     local opts = config.merge({ tex = { engine = "xelatex" } })
     assert.are.equal("xelatex", opts.tex.engine)
-    assert.are.equal("tex", opts.tex.filetypes[1])
+    assert.are.same({ "tex", "plaintex" }, opts.tex.filetypes)
   end)
 
   it("rejects an unknown tex.engine", function()

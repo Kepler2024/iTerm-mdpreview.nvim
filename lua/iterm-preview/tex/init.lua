@@ -35,25 +35,14 @@ local function random_token()
   return table.concat(parts)
 end
 
-local function filetypes_of(s)
-  local list = s.tex and s.tex.filetypes
-  if type(list) ~= "table" then return { "tex" } end
-  return list
-end
-
-local function is_tex_ft(s, ft)
-  for _, name in ipairs(filetypes_of(s)) do
-    if name == ft then return true end
-  end
-  return false
-end
-
+-- Match by path, not filetype. Neovim reports `plaintex` for a chapter whose
+-- early lines are a magic root comment and a \section, and that buffer must
+-- still keep the preview alive.
 local function buffer_in_project(s, buf)
   if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then return false end
-  if not is_tex_ft(s, vim.bo[buf].filetype) then return false end
   local name = vim.api.nvim_buf_get_name(buf)
-  if name == "" then return false end
-  return project.contains(s.proj, name)
+  if name == "" or not project.contains(s.proj, name) then return false end
+  return project.normalize(name):sub(-4) == ".tex"
 end
 
 local function origin_win(buf)
@@ -65,12 +54,28 @@ local function origin_win(buf)
   return vim.api.nvim_get_current_win()
 end
 
-local function set_qf(errors) vim.fn.setqflist({}, "r", { title = QF_TITLE, items = errors or {} }) end
+local function qf_live(id)
+  if type(id) ~= "number" or id <= 0 then return false end
+  local info = vim.fn.getqflist({ id = id, nr = 0 })
+  return info.id == id and (info.nr or 0) > 0
+end
 
-local function clear_qf()
-  local info = vim.fn.getqflist({ title = 0 })
-  if info.title ~= QF_TITLE then return end
-  vim.fn.setqflist({}, "r", { title = QF_TITLE, items = {} })
+-- Own quickfix list, addressed by id. Replacing the current list would wipe
+-- whatever the user was looking at.
+local function set_qf(s, errors)
+  local what = { title = QF_TITLE, items = errors or {} }
+  if qf_live(s.qf_id) then
+    what.id = s.qf_id
+    vim.fn.setqflist({}, "r", what)
+    return
+  end
+  vim.fn.setqflist({}, " ", what)
+  s.qf_id = vim.fn.getqflist({ id = 0 }).id
+end
+
+local function clear_qf(s)
+  if not qf_live(s.qf_id) then return end
+  vim.fn.setqflist({}, "r", { id = s.qf_id, title = QF_TITLE, items = {} })
 end
 
 local function broadcast_sync(s, pos)
@@ -138,7 +143,7 @@ local function on_result(s, result)
     s.status = "ok"
     s.message = nil
     s.server:broadcast("reload", { version = s.version })
-    clear_qf()
+    clear_qf(s)
     s.server:broadcast("status", { status = "ok" })
     sync_current(s)
     return
@@ -147,7 +152,7 @@ local function on_result(s, result)
   local message = (errors[1] and errors[1].text) or "compile failed"
   s.status = "error"
   s.message = message
-  set_qf(errors)
+  set_qf(s, errors)
   log.warn(string.format("%d errors — :copen", #errors))
   s.server:broadcast("status", { status = "error", message = message })
 end
@@ -182,14 +187,36 @@ local function window_for_origin(s)
   return vim.api.nvim_get_current_win()
 end
 
-local function jump_to(s, hit)
-  local win = find_win(hit.file)
+local function find_buf(file)
+  local norm = project.normalize(file)
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(buf) then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" and project.normalize(name) == norm then return buf end
+    end
+  end
+  return nil
+end
+
+local function show_hit(s, file)
+  local win = find_win(file)
   if win then
     vim.api.nvim_set_current_win(win)
-  else
-    vim.api.nvim_set_current_win(window_for_origin(s))
-    vim.cmd("edit " .. vim.fn.fnameescape(hit.file))
+    return true
   end
+  vim.api.nvim_set_current_win(window_for_origin(s))
+  local existing = find_buf(file)
+  if existing then
+    local ok, err = pcall(vim.api.nvim_win_set_buf, 0, existing)
+    if not ok then return false, err end
+    return true
+  end
+  local ok, err = pcall(vim.cmd, "edit " .. vim.fn.fnameescape(file))
+  if not ok then return false, err end
+  return true
+end
+
+local function place_cursor(hit)
   local count = vim.api.nvim_buf_line_count(0)
   local line = hit.line or 1
   if line < 1 then line = 1 end
@@ -200,8 +227,22 @@ local function jump_to(s, hit)
   if col > #text then col = #text end
   vim.api.nvim_win_set_cursor(0, { line, col })
   vim.cmd("normal! zz")
+end
+
+local function focus_after_jump(s)
   local uuid = iterm.current_session_uuid()
   if uuid then iterm.focus_session(uuid, s.opts) end
+end
+
+local function jump_to(s, hit)
+  local shown, err = show_hit(s, hit.file)
+  if shown then
+    place_cursor(hit)
+  else
+    local detail = tostring(err):gsub("[%c]+", " ")
+    log.warn("could not open " .. hit.file .. ": " .. detail)
+  end
+  focus_after_jump(s)
 end
 
 on_inverse = function(s, page, x, y)
@@ -246,6 +287,11 @@ local function register_autocmds(s)
       arm_forward(s)
     end,
   })
+  -- Detached latexmk is not killed when Neovim exits. Stop signals its group.
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = group,
+    callback = function() M.stop() end,
+  })
 end
 
 local function close_timer(s)
@@ -279,24 +325,28 @@ function M.should_close(wiped_buf)
   return true
 end
 
-function M.stop()
-  local s = session
-  if not s then
-    pcall(vim.api.nvim_del_augroup_by_name, GROUP)
-    return
-  end
-  session = nil
+local function release(s)
+  if not s then return end
   if s.compiler then s.compiler:cancel() end
   if s.server then
     pcall(function() s.server:broadcast("bye", {}) end)
     pcall(function() s.server:stop() end)
   end
   close_timer(s)
+end
+
+function M.stop()
+  local s = session
+  session = nil
+  if not s then
+    pcall(vim.api.nvim_del_augroup_by_name, GROUP)
+    return
+  end
+  release(s)
   pcall(vim.api.nvim_del_augroup_by_name, GROUP)
 end
 
 function M.start(buf, opts, open_url)
-  if session then M.stop() end
   opts = opts or {}
   local tex_opts = opts.tex or {}
   local name = vim.api.nvim_buf_get_name(buf)
@@ -305,6 +355,7 @@ function M.start(buf, opts, open_url)
     log.error(err or "could not resolve TeX project")
     return false
   end
+  local previous = session
   local s = {
     buf = buf,
     proj = proj,
@@ -323,6 +374,7 @@ function M.start(buf, opts, open_url)
     pending_file = nil,
     pending_line = nil,
     pending_col = nil,
+    qf_id = nil,
   }
   session = s
   local srv, serr = server.start({
@@ -346,11 +398,12 @@ function M.start(buf, opts, open_url)
     end,
   })
   if not srv then
-    session = nil
+    session = previous
     if s.compiler then s.compiler:cancel() end
     log.error("TeX preview server failed: " .. tostring(serr))
     return false
   end
+  if previous then release(previous) end
   s.server = srv
   s.url = srv.url
   register_autocmds(s)

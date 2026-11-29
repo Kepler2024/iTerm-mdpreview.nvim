@@ -111,24 +111,19 @@ local function require_tools()
   if not has_tool("synctex") then pending("synctex not installed") end
 end
 
-local function kill_matching(marker)
-  local ok, lines = pcall(vim.fn.systemlist, { "ps", "-ax", "-o", "pid=,command=" })
-  if not ok or type(lines) ~= "table" then return end
-  for _, line in ipairs(lines) do
-    if line:find(marker, 1, true) then
-      local pid = tonumber(line:match("^%s*(%d+)"))
-      if pid and pid ~= vim.uv.os_getpid() then pcall(vim.uv.kill, pid, 9) end
-    end
-  end
+local function process_lines()
+  local ok, lines = pcall(vim.fn.systemlist, { "ps", "-axo", "pid=,command=" })
+  if not ok or type(lines) ~= "table" then error("ps failed: " .. tostring(lines)) end
+  return lines
 end
 
-local function latexmk_running(marker)
-  local ok, lines = pcall(vim.fn.systemlist, { "ps", "-ax", "-o", "command=" })
-  if not ok or type(lines) ~= "table" then return false end
-  for _, line in ipairs(lines) do
-    if line:find("latexmk", 1, true) and line:find(marker, 1, true) then return true end
+local function commands_containing(marker)
+  local hits = {}
+  for _, line in ipairs(process_lines()) do
+    local command = line:match("^%s*%d+%s+(.*)$") or line
+    if command:find(marker, 1, true) then hits[#hits + 1] = line end
   end
-  return false
+  return hits
 end
 
 local function opts_for(out_dir)
@@ -192,8 +187,27 @@ describe("tex e2e", function()
         pcall(vim.api.nvim_buf_delete, buf, { force = true })
       end
     end
+    local leftovers = {}
+    vim.wait(2000, function()
+      leftovers = {}
+      for _, parent in ipairs(parents) do
+        for _, line in ipairs(commands_containing(parent)) do
+          leftovers[#leftovers + 1] = line
+        end
+      end
+      return #leftovers == 0
+    end)
+    if #leftovers > 0 then
+      for _, line in ipairs(leftovers) do
+        local pid = tonumber(line:match("^%s*(%d+)"))
+        if pid and pid ~= vim.uv.os_getpid() then
+          pcall(vim.uv.kill, -pid, 9)
+          pcall(vim.uv.kill, pid, 9)
+        end
+      end
+      error("orphaned TeX processes after the test:\n" .. table.concat(leftovers, "\n"))
+    end
     for _, parent in ipairs(parents) do
-      kill_matching(parent)
       vim.fn.delete(parent, "rf")
     end
     parents = {}
@@ -275,7 +289,7 @@ describe("tex e2e", function()
     )
   end)
 
-  it("stop during compile leaves no latexmk child and logs no error", function()
+  it("stop during compile leaves no process using out_dir and logs no error", function()
     require_tools()
     local parent = make_parent()
     local dir = parent .. "/论文 草稿"
@@ -295,9 +309,13 @@ describe("tex e2e", function()
     local compiler = instances[#instances]
     tex.stop()
     assert.is_true(vim.wait(5000, function() return compiler:busy() == false end))
+    local still = {}
     assert.is_true(
-      vim.wait(5000, function() return not latexmk_running(out) end),
-      "latexmk still running for " .. out
+      vim.wait(8000, function()
+        still = commands_containing(out)
+        return #still == 0
+      end),
+      "process still using " .. out .. ":\n" .. table.concat(still, "\n")
     )
     vim.wait(200, function() return false end)
     assert.are.same({}, errors)

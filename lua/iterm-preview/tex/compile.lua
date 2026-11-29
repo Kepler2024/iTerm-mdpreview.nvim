@@ -242,7 +242,9 @@ function Compiler:_start(on_done)
   local first = self._first
   self._first = false
   local cmd = M.build_cmd(self.proj, self.tex_opts, first)
-  local opts = { cwd = self.proj.dir, text = true }
+  -- detach: latexmk becomes a process-group leader. Cancel signals the group
+  -- so pdflatex/xelatex/lualatex dies with it instead of being reparented.
+  local opts = { cwd = self.proj.dir, text = true, detach = true }
   local exited = false
   local handle
   local function on_exit(out)
@@ -306,6 +308,12 @@ function Compiler:cancel()
   local handle = self._handle
   self._handle = nil
   self._busy = false
+  local pid = handle and handle.pid
+  if type(pid) == "number" and pid > 0 then
+    -- Negative pid is the process group. The engine is in latexmk's group.
+    pcall(vim.uv.kill, -pid, 15)
+    return
+  end
   if handle then pcall(handle.kill, handle, 15) end
 end
 
@@ -320,7 +328,7 @@ function M.new(proj, tex_opts, runner)
     _queue = {},
   }, Compiler)
   self._runner = runner
-    or function(cmd, _, on_exit) return vim.system(cmd, { cwd = proj.dir, text = true }, on_exit) end
+    or function(cmd, run_opts, on_exit) return vim.system(cmd, run_opts, on_exit) end
   return self
 end
 

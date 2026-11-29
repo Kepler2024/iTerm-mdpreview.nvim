@@ -119,7 +119,7 @@ function M.preview()
     require("iterm-preview.tex").start(vim.api.nvim_get_current_buf(), M._opts, M.open_url)
     return
   end
-  log.error("not a preview-able buffer (filetype '" .. ft .. "'); open a markdown file first")
+  log.error("not a preview-able buffer (filetype '" .. ft .. "'); open a markdown or TeX file")
 end
 
 function M.stop()

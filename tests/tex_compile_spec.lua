@@ -263,6 +263,7 @@ describe("tex compile", function()
       assert.is_true(compiler:busy())
       assert.are.equal(proj.dir, calls[1].opts.cwd)
       assert.is_true(calls[1].opts.text)
+      assert.is_true(calls[1].opts.detach)
       assert.is_true(vim.tbl_contains(calls[1].cmd, "-g"))
 
       calls[1].on_exit(exit_result(1))
@@ -273,6 +274,42 @@ describe("tex compile", function()
       assert.are.equal(0, dones)
       assert.is_true(vim.wait(2000, function() return dones == 2 end))
       assert.is_false(compiler:busy())
+    end)
+
+    it("detaches the default runner and cancel signals the process group", function()
+      local proj = resolved_proj("detach")
+      local saved_system = vim.system
+      local saved_kill = vim.uv.kill
+      local seen
+      local handle_killed
+      local signals = {}
+      vim.system = function(_, opts)
+        seen = opts
+        return {
+          pid = 4242,
+          kill = function() handle_killed = true end,
+        }
+      end
+      vim.uv.kill = function(pid, sig)
+        signals[#signals + 1] = { pid = pid, sig = sig }
+        return 0
+      end
+      local ok, err = pcall(function()
+        local compiler = compile.new(proj, {})
+        compiler:run(function() end)
+        assert.is_true(seen.detach)
+        assert.is_true(seen.text)
+        assert.are.equal(proj.dir, seen.cwd)
+        compiler:cancel()
+        assert.are.equal(1, #signals)
+        assert.are.equal(-4242, signals[1].pid)
+        assert.are.equal(15, signals[1].sig)
+        assert.is_nil(handle_killed)
+        assert.is_false(compiler:busy())
+      end)
+      vim.system = saved_system
+      vim.uv.kill = saved_kill
+      if not ok then error(err, 0) end
     end)
 
     it("cancel kills the job, clears busy, and never calls on_done", function()
